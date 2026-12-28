@@ -1,0 +1,7 @@
+symbol,name,listing_date,board,qib_subscription
+SIGNAL,Sample Signal Ltd,2025-08-05,mainboard,112.4
+CLOSED,Sample Breakout Closed Ltd,2025-08-05,mainboard,86.2
+FORMED,Sample Setup Formed Ltd,2025-08-05,mainboard,64.7
+LOWQIB,Sample Low QIB Ltd,2025-08-05,mainboard,22
+NOSETUP,Sample No Setup Ltd,2025-08-05,mainboard,95.1
+SKIPPED,Sample Skipped Ltd,2025-08-05,mainboard,140.8
