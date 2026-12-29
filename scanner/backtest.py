@@ -10,7 +10,8 @@ import csv
 import io
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -45,11 +46,36 @@ LAKH_PER_TRADE = 100  # percentages added up, divided by this, are lakhs gained 
 
 
 @dataclass(frozen=True)
+class Sale:
+    day: date
+    price: Decimal  # not rounded
+    share: Decimal  # of the position
+    reason: str
+
+
+@dataclass(frozen=True)
+class Position:
+    """A trade after the last daily candle that was read."""
+
+    sales: tuple[Sale, ...]
+    highest: Decimal
+    highest_on: date | None  # the first day that made it
+    stop: Decimal  # in force from the next candle on
+    raised: bool
+    pending: str | None  # the reason to sell at the next open
+    targets: tuple[tuple[Decimal, Decimal], ...]  # not reached yet, as in the plan
+    held: int  # index of the last candle, buy day = 0; -1 without a candle
+    last_day: date | None
+    last_close: Decimal
+
+
+@dataclass(frozen=True)
 class Exit:
     reason: str  # "stop", "raised stop", "targets", "15% trail" (the plan's), "time limit", "open"
     day: date | None  # None while open
     days: int  # calendar days from the buy day to the exit, or to the last daily candle
     return_pct: Decimal  # after costs, not rounded
+    state: Position | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +94,8 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
     raised = False
     pending = None  # the reason to sell at the next open
     reason, sold_on, last_close, days = "open", None, buy, 0
+    sales: list[Sale] = []  # only a record of what the loop does
+    highest_on, held, last_day = None, -1, None
 
     def above(pct: Decimal) -> Decimal:
         return buy * (100 + pct) / 100
@@ -88,13 +116,16 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
                         high, low = max(c.high for c in after), min(c.low for c in after)
                         break
         last_close, days = candle.close, (day - bought_on).days
+        held, last_day = number, day
 
         if candle.high != candle.low:  # else locked at the circuit: nothing can be sold
             sold_as = None
             if pending:
                 got, sold_as = got + left * opened, pending
+                sales.append(Sale(day, opened, left, sold_as))
             elif low <= stop:
                 got, sold_as = got + left * min(stop, opened), "raised stop" if raised else "stop"
+                sales.append(Sale(day, min(stop, opened), left, sold_as))
             else:
                 for gain, share in list(targets):
                     goal = above(gain)
@@ -102,12 +133,15 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
                         part = min(share, left)
                         got, left = got + part * max(opened, goal), left - part
                         targets.remove((gain, share))
+                        sales.append(Sale(day, max(opened, goal), part, f"+{gain}%"))
                 if left <= SOLD_OUT:
                     sold_as = "targets"
             if sold_as:
                 left, reason, sold_on = Decimal(0), sold_as, day
                 break
 
+        if high > highest:
+            highest_on = day
         highest = max(highest, high)
         if not raised and highest >= above(plan.raise_at_pct):
             raised = True
@@ -120,18 +154,27 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
             pending = "time limit"
 
     return_pct = (got + left * last_close) / buy * 100 - 100 - COSTS_PCT
-    return Exit(reason, sold_on, days, return_pct)
+    state = Position(
+        tuple(sales), highest, highest_on, stop, raised, pending, tuple(targets), held, last_day,
+        last_close,
+    )
+    return Exit(reason, sold_on, days, return_pct, state)
 
 
-def _jump(match: Match, exits: list[Exit], daily: list) -> str:
+def _outside(close: Decimal, opened: Decimal) -> bool:
+    return not close * JUMP_DOWN <= opened <= close * JUMP_UP
+
+
+def _jump(
+    match: Match, exits: list[Exit], daily: list,
+    jumped: Callable[[Decimal, Decimal], bool] = _outside,
+) -> str:
     """A note on the first overnight jump while the trade was held: a split would distort it."""
     bought_on = match.entry_at.date()
     until = max(e.day or date.max for e in exits)
     for before, candle in zip(daily, daily[1:]):
         day = candle.start.date()
-        if bought_on < day <= until and not (
-            before.close * JUMP_DOWN <= candle.open <= before.close * JUMP_UP
-        ):
+        if bought_on < day <= until and jumped(before.close, candle.open):
             change = (candle.open / before.close - 1) * 100
             return f"Price jumped {change:+.0f}% overnight on {day:%d %b %Y}. A split? Check it."
     return ""
@@ -266,6 +309,43 @@ def _judge(
         return Trade(match, exits, " ".join(filter(None, remarks))), ""
     except Exception as error:
         return None, f"{type(error).__name__}: {error}"
+
+
+def _load_all(
+    strategy: ModuleType, companies: list[Company], feed: HistoryFeed, weekdays: TradingCalendar,
+    yesterday: date, progress: Callable[[str], None],
+) -> tuple[list[tuple[Company, CandleSet]], list[str]]:
+    """(the charts of each company, lines for those that could not be had). Raises FeedDown if
+    too many could not."""
+    loaded: list[tuple[Company, CandleSet]] = []
+    untested: list[str] = []
+    failures = failed = 0
+    for done, company in enumerate(companies):
+        progress(f"{done} of {len(companies)} companies, {feed.requests} requests sent.")
+        if company.listing_date is None:
+            untested.append(f"{company.symbol}: no listing date")
+            continue
+        try:
+            raw = _charts(feed, company, weekdays, _last_day(strategy), yesterday)
+        except ValueError as error:
+            reason = str(error).split(". ")[0]  # the rest speaks of companies.csv
+            untested.append(f"{company.symbol}: {reason}")
+            failures += 1
+            failed += 1
+            if failures == FAILURES_IN_A_ROW:
+                raise FeedDown(
+                    f"{failures} companies in a row could not be fetched, last "
+                    f"{company.symbol}: {reason}"
+                ) from None
+            continue
+        failures = 0
+        loaded.append((company, raw))
+
+    if failed > max(FAILURES_IN_A_ROW, len(companies) * FAILED_SHARE / 100):
+        raise FeedDown(
+            f"{failed} of {len(companies)} companies could not be fetched, last {untested[-1]}"
+        )
+    return loaded, untested
 
 
 # Figures and wording
@@ -479,6 +559,8 @@ class Backtester:
             return "No backtest is defined for this strategy.", False
         if self._folder is None:
             return "A backtest needs live INDmoney data. Start the scanner with --live --web.", False
+        if running and running[0] == 0:  # the folder is borrowed
+            return running[1], False
         if running:
             return (running[1] if running[0] == number else "Another backtest is running."), False
         if not ready:
@@ -489,6 +571,22 @@ class Backtester:
                 "fetch only the missing days.", True
             )
         return "", True
+
+    @contextmanager
+    def borrow(self, text: str) -> Iterator[bool]:
+        """Keep the backtest's folder for other work: no run starts meanwhile, and `text` says why.
+
+        Yields False, and keeps nothing, if a backtest runs.
+        """
+        if not self._lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            self._running = (0, text)
+            yield True
+        finally:
+            self._running = None
+            self._lock.release()
 
     def state(self, ready: bool) -> list[dict]:
         """One entry for each strategy, from memory only."""
@@ -576,37 +674,10 @@ class Backtester:
         since = f"Running since {now:%H:%M:%S}:"
         weekdays = TradingCalendar(inputs.holidays, set())
 
-        loaded: list[tuple[Company, CandleSet]] = []
-        untested: list[str] = []
-        failures = failed = 0
-        for done, company in enumerate(companies):
-            self._running = (
-                number,
-                f"{since} {done} of {len(companies)} companies, {feed.requests} requests sent.",
-            )
-            if company.listing_date is None:
-                untested.append(f"{company.symbol}: no listing date")
-                continue
-            try:
-                raw = _charts(feed, company, weekdays, _last_day(strategy), yesterday)
-            except ValueError as error:
-                reason = str(error).split(". ")[0]  # the rest speaks of companies.csv
-                untested.append(f"{company.symbol}: {reason}")
-                failures += 1
-                failed += 1
-                if failures == FAILURES_IN_A_ROW:
-                    raise FeedDown(
-                        f"{failures} companies in a row could not be fetched, last "
-                        f"{company.symbol}: {reason}"
-                    ) from None
-                continue
-            failures = 0
-            loaded.append((company, raw))
+        def progress(text: str) -> None:
+            self._running = (number, f"{since} {text}")
 
-        if failed > max(FAILURES_IN_A_ROW, len(companies) * FAILED_SHARE / 100):
-            raise FeedDown(
-                f"{failed} of {len(companies)} companies could not be fetched, last {untested[-1]}"
-            )
+        loaded, untested = _load_all(strategy, companies, feed, weekdays, yesterday, progress)
         self._running = (number, f"{since} calculating.")
         dates = {c.start.date() for _, raw in loaded for chart in raw.values() for c in chart}
         if not dates:

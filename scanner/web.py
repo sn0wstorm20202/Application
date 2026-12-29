@@ -16,10 +16,11 @@ from pathlib import Path
 
 from scanner import ipos, report
 from scanner.backtest import Backtester
-from scanner.feed import FeedDown
+from scanner.feed import SYMBOL_PATTERN, FeedDown
 from scanner.indmoney import LIMITER, IndmoneyFeed
 from scanner.ipos import Ipo
-from scanner.market import State, TradingCalendar, session_close, session_open
+from scanner.paper import Paper
+from scanner.market import State
 from scanner.report import Inputs, Scan, money
 
 PAGE_DIR = Path(__file__).resolve().parent / "page"
@@ -224,8 +225,10 @@ class Monitor:
         market_clock: Callable[[], datetime],
         clock: Callable[[], datetime],
         backtester: Backtester | None = None,
+        paper: Paper | None = None,
     ) -> None:
         self._backtester = backtester or Backtester(None, clock)
+        self._paper = paper or Paper(None, clock)
         self._read_inputs = read_inputs
         self._take_scan = take_scan
         self._source = source
@@ -259,6 +262,7 @@ class Monitor:
         finally:
             self._wait = self._pause()
             self._running = False
+        self._paper.after_round(self._last.inputs, self._last.scan)
 
     def _pause(self) -> int:
         """Seconds until the next round: longer after a good scan while nothing trades."""
@@ -304,6 +308,22 @@ class Monitor:
 
     def backtest_csv(self, number: int) -> tuple[str, str] | None:
         return self._backtester.csv(number)
+
+    def add_paper(self, number: int, symbol: str) -> str:
+        """"" if added, else the reason."""
+        return self._paper.add(number, symbol)
+
+    def _papers(self) -> list[dict]:
+        """A fault in the paper trades must never hide the scan."""
+        try:
+            return self._paper.state()
+        except Exception as error:
+            message = f"The paper trades cannot be shown ({type(error).__name__}: {error})."
+            return [
+                {"number": number, "status": "", "error": message, "message": "", "labels": [],
+                 "holds": []}
+                for number in range(1, len(report.STRATEGIES) + 1)
+            ]
 
     def state(self) -> dict:
         """From memory only: no file, no request, no waiting for a scan."""
@@ -359,16 +379,12 @@ class Monitor:
                 if not report.is_sme(ipo, inputs.typed)
             ] if inputs else [],
             "backtests": self._backtester.state(inputs is not None),
+            "papers": self._papers(),
         }
 
     def _is_open(self, now: datetime, last: _Round) -> bool:
-        today, scan = now.date(), last.scan
         holidays = last.inputs.holidays if last.inputs else self._holidays
-        if not session_open(today) <= now < session_close(today):
-            return False
-        if TradingCalendar(holidays, set()).is_trading_day(today):
-            return True
-        return bool(scan and scan.now.date() == today and scan.market_open)  # special session
+        return report.in_session(now, holidays, last.scan)
 
     def _ipo_data(self, inputs: Inputs | None, now: datetime) -> dict:
         if inputs is None:
@@ -438,35 +454,51 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send(200, kind, body, download)
 
+    def _own_page(self, word: str) -> bool:
+        """True for a POST of this program's own page without a body, else the error is sent.
+
+        The host is checked before. A browser names the page that sends a POST, and another site
+        cannot add X-Scanner.
+        """
+        own = "http://" + self.headers["Host"].strip()
+        if self.headers.get_all("Origin") != [own] or self.headers.get("X-Scanner") != word:
+            self.send_error(403)
+            return False
+        lengths = self.headers.get_all("Content-Length") or []
+        if "Transfer-Encoding" in self.headers or any(value.strip() != "0" for value in lengths):
+            self.send_error(400)
+            return False
+        return True
+
     def do_POST(self) -> None:
-        """Only starts a backtest, and only for this program's own page."""
+        """Only starts a backtest or adds a late paper trade, for this program's own page."""
         if not self._host_ok():
             self.send_error(403)
             return
         found = re.fullmatch(r"/api/backtest/([0-9]{1,4})", self.path)
-        if not found:
+        adding = re.fullmatch(r"/api/paper/([0-9]{1,4})/add/([^/?]+)", self.path)
+        if not found and not adding:
             self.send_error(501)
             return
-        number = int(found[1])
-        if not 1 <= number <= len(report.STRATEGIES):
+        number = int((found or adding)[1])
+        symbol = urllib.parse.unquote(adding[2]) if adding else ""
+        if not 1 <= number <= len(report.STRATEGIES) or (
+            adding and not SYMBOL_PATTERN.fullmatch(symbol)
+        ):
             self.send_error(404)
             return
-        # A browser names the page that sends a POST, and another site cannot add X-Scanner.
-        own = "http://" + self.headers["Host"].strip()
-        if self.headers.get_all("Origin") != [own] or self.headers.get("X-Scanner") != "run":
-            self.send_error(403)
-            return
-        lengths = self.headers.get_all("Content-Length") or []
-        if "Transfer-Encoding" in self.headers or any(value.strip() != "0" for value in lengths):
-            self.send_error(400)
+        if not self._own_page("add" if adding else "run"):
             return
         try:
-            reason = self.server.monitor.start_backtest(number)
+            if adding:
+                reason, done = self.server.monitor.add_paper(number, symbol), 200
+            else:
+                reason, done = self.server.monitor.start_backtest(number), 202
         except Exception:
             self.send_error(500)
             return
         body = json.dumps({"message": reason}).encode()
-        self._send(409 if reason else 202, "application/json; charset=utf-8", body)
+        self._send(409 if reason else done, "application/json; charset=utf-8", body)
 
     def _send(self, status: int, kind: str, body: bytes, download: str | None = None) -> None:
         self.send_response(status)

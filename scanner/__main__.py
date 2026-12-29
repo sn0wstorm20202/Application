@@ -22,6 +22,7 @@ from scanner.feed import (
 from scanner.history import LiveFeed
 from scanner.indmoney import SETTLE, IndmoneyFeed
 from scanner.market import IST, Company
+from scanner.paper import Paper
 from scanner.report import (
     STRATEGIES,
     Feed,
@@ -178,6 +179,13 @@ def run_web(args: argparse.Namespace) -> int:
         IndmoneyFeed.label if args.live
         else CsvFeed(SAMPLE_DIR if args.sample else args.data_dir).label
     )
+    def real_clock() -> datetime:
+        return datetime.now(IST)
+
+    backtester = Backtester(Path(args.data_dir), real_clock) if args.live else None
+    paper = (
+        Paper(Path(args.data_dir), real_clock, backtester, HISTORY_FILE) if args.live else None
+    )
     monitor = web.Monitor(
         lambda: read_inputs(args, scan_time(args)),
         scan_now,
@@ -185,8 +193,9 @@ def run_web(args: argparse.Namespace) -> int:
         args.watch or WEB_SECONDS,
         load_holidays(HOLIDAYS_FILE)[0],
         market_clock,
-        lambda: datetime.now(IST),
-        Backtester(Path(args.data_dir), lambda: datetime.now(IST)) if args.live else None,
+        real_clock,
+        backtester,
+        paper,
     )
     try:
         server = web.make_server(args.web, monitor)
@@ -199,6 +208,9 @@ def run_web(args: argparse.Namespace) -> int:
         return 1
     try:
         threading.Thread(target=monitor.run_forever, daemon=True).start()
+        if paper:  # the scan never waits for either of them
+            threading.Thread(target=paper.follow_forever, daemon=True).start()
+            threading.Thread(target=paper.quotes_forever, daemon=True).start()
         _print(f"IPO scanner page: http://127.0.0.1:{args.web}/")
         _print("Press Ctrl+C to stop.")
         sys.stdout.flush()

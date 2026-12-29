@@ -21,9 +21,9 @@ is bought at the day-11 open. The scanner keeps watching until day 60 and labels
 | 21 to 60 | VERY LATE: few past trades |
 
 A signal or a skipped trade is shown until the close of the 9th trading day after the breakout candle's
-day, so nothing is shown after day 69. The app does not follow the trade after you buy. While a company
-waits for a breakout, the app shows how far its last price is below the listing-day high and lists the
-nearest first.
+day, so nothing is shown after day 69. A main-window signal is followed as a paper trade on the page
+(see "Trade setups and portfolio"). While a company waits for a breakout, the app shows how far its
+last price is below the listing-day high and lists the nearest first.
 
 ## Setup
 
@@ -52,8 +52,8 @@ py -3.12 -m venv .venv
 - `--as-of` replays the scan at a past time (IST).
 - `--web` shows the signals and the IPO list on a page at http://127.0.0.1:8765/ (or the port given),
   which only this computer can open. It scans every 60 seconds, or every `--watch` seconds. Stop it
-  with Ctrl+C. It cannot be combined with `--as-of`. Each strategy has a LIVE and a BACKTEST view
-  there.
+  with Ctrl+C. It cannot be combined with `--as-of`. Each strategy has four views there: LIVE,
+  BACKTEST, TRADE SETUPS and PORTFOLIO.
 
 ## Live data from INDmoney
 
@@ -75,7 +75,8 @@ The IPO list starts only some weeks before the first run, so `--live` also takes
 **Kept candles.** The candles of completed days are kept in `data/live`, and a scan asks only for today's:
 3 requests for every 5 companies (15 for 25 companies, and 1 for the market caps). The first scan of a day
 asks for about 3 more for each company, and the first start for about 15 to 27 each, so it takes a few
-minutes. About 8,000 requests a day for 25 companies; INDmoney allows 100,000.
+minutes. About 8,000 requests a day for 25 companies, and with the paper trades of the page under
+10,000; INDmoney allows 100,000.
 
 - The kept daily chart is compared with INDmoney's on the first scan after 09:00 each day. After a split or
   bonus the company's candles are fetched again.
@@ -87,9 +88,9 @@ minutes. About 8,000 requests a day for 25 companies; INDmoney allows 100,000.
 
 - **The token ends at 07:00 IST every day.** Put a new one in `.env`; a running `--watch` picks
   it up. If the token is refused or the internet is down, the app prints `NOT SCANNED`.
-- The scanner only downloads the instrument list, candles, quotes (for the market cap and a missing
-  candle of today), NSE's daily file (see below) and the IPO data below. It contains no order call, and
-  needs no static IP.
+- The scanner only downloads the instrument list, candles, quotes (for the market cap, a missing
+  candle of today and the paper trades' prices), NSE's daily file (see below) and the IPO data below.
+  It contains no order call, and needs no static IP.
 - Keep Windows' "Set time automatically" on. With a clock over 10 seconds fast or a
   minute slow the app says `NOT SCANNED`, because signals would be false or late.
 - With `--live --web`, scans outside 09:00 to 16:00 run every 15 minutes, to save requests.
@@ -151,6 +152,67 @@ Limits of the figures: returns are after 0.5% costs and before tax. Open trades 
 close, not sold. Before about August 2024 only the daily chart exists, so results before and after are
 not alike. The sample is small, and the rules were chosen on this same data, so expect less from new
 trades. Past results do not promise future ones.
+
+## Trade setups and portfolio
+
+**Paper trades only: nothing is bought or sold for real, and the app has no order call.** Both views need
+`--live --web`. Each trade is Rs 1,00,000, in whole shares, with 0.5% costs of the buy amount taken from
+the start, so a new trade begins at about Rs -500. If one share costs more than Rs 1,00,000 the trade
+is shown with 0 shares and is in no total.
+
+- **SHORTER HOLD / LONGER HOLD:** the two exit plans of the backtest, each with its own Rs 1,00,000.
+  The switch applies to both views and the browser remembers it. The exit rules are the backtest's own
+  code. A part sale is in whole shares, rounded down, and the last sale takes all that is left, so after
+  a part sale the figures can differ a little from the backtest's.
+- **Buys:** a signal of a breakout in the main window becomes a paper trade by itself, at the signal's
+  entry price and time. A later breakout is added only if you press ADD, until the close of its buy
+  day. After that it is NOT TAKEN.
+- **LIVE and REBUILT:** `LIVE` means the app saved the trade on its buy day. `REBUILT` means it was
+  worked out later from old candles. A rebuilt trade never becomes live. TRADE SETUPS gives totals for
+  all trades and for the live ones alone.
+- **Final and provisional:** only a completed daily candle sells, raises the stop or triggers the
+  trail. During the day the status says what the price has touched, for example `STOP TOUCHED TODAY,
+  provisional`. From 15:45 today's official candle is used. A sale is saved for good only after the
+  candle was read again after 09:00 of the next day, because it can still be corrected until then; until
+  that its status is `CLOSED, not final`.
+- **A daily candle that is late:** today's official candle is saved with the trade until the daily chart
+  has that day, so a `SELL AT NEXT OPEN` or `CLOSED, not final` of the evening stays, also after a
+  restart. It never makes a sale final. Where a completed trading day since the buy has no candle at all,
+  the status says so, for example `HOLD, CANDLE OF 07 Aug MISSING`, and the trade is left out of the P&L
+  totals. A share that could not be fetched is asked again after 2 minutes in market hours, else after 15.
+- **A share without a daily candle of today:** only when INDmoney has none does the live quote stand in,
+  marked `provisional (live quote)`. It is a price only: it never sells and never closes a trade.
+- **Prices:** asked every 15 seconds from 09:16 to 15:30, in one request for all open trades. `LIVE`
+  with a time is fresh. `PRICE OLD` means that there is no usable price, for example because the token
+  has ended: none for over a minute in market hours, or, on a trading day from the opening on, only an
+  earlier day's close. Before the opening and on holidays the last close is shown with its date.
+- **Splits and bonuses:** when INDmoney rescales old prices, buy price, stop, highest high and shares
+  are adjusted, the amount stays, and a note says so. If the change is no clear ratio, or a price jump
+  is new and not worked in yet, the trade shows `CHECK PRICES`, nothing is sold because of it, and it is
+  left out of the P&L totals. Started between 15:30 and today's candle, the app asks the quote once, only
+  to see such a jump; where it cannot be had, the row's note says so.
+- **The 18% rule:** an open 18% or more under the close before (or more than 35% over it) counts as such
+  a jump for 10 trading days, from the first quote on. After that the rules count the prices as they are.
+  This is for the paper trades only; the backtest still notes a fall from 25%.
+- **What `CHECK PRICES` says:** the stop price, then `Check for a bonus or split.` and one of three
+  sentences: `If there is none, your stop was hit.`, `If there is none, your stop was not hit.`, or `The
+  app cannot tell if the stop was hit, so compare the price with your stop yourself.` It cannot tell, for
+  example, when the old prices were changed and it had not read some days before that, or a day is
+  missing, or in market hours there is no current price of the share. If a day before the change may or
+  may not have raised the stop, both are named: `Stop price 90.00 (first), or 101.00 if it was raised
+  before the change.` It also names a sale that was already due, or another rule that would sell, and
+  says when this rests only on the live quote. What the text needs is saved with the trade, so a restart shows the same.
+  A demerger shows the same text although it is neither a bonus nor a split.
+- **Files:** the trades are in `data/paper/`, their candles beside them. Keep a copy: the `LIVE` marks
+  cannot be rebuilt. Run one copy of the scanner for a data folder: a second one does not write over the
+  trades of the first, it says `Another copy of the scanner changed the paper trades` and saves nothing
+  until restarted. A damaged file is reported and left as it is. Put back the copy, or move the file
+  away and restart to rebuild the trades.
+- **First start:** the trades of the past are filled in from the backtest's rules and candles (folder
+  `data/backtest`). It takes about 5 to 7 minutes, or 1 to 2 with the candles of a recent backtest, and
+  RUN BACKTEST waits meanwhile. After more than 8 trading days closed, the next start looks for the
+  missed buys the same way. Companies that could not be tested are named on the page and tried once at
+  each start.
 
 ## CSV formats
 

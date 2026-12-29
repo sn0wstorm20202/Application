@@ -25,7 +25,8 @@ from scanner.market import (
 # Each strategy is a module with NAME, QIB_MUST_EXCEED, LAST_BREAKOUT_DAY, SHOWN_DAYS,
 # is_excluded(company) and find_match(...). Optional: ended(...), why a company is of no more
 # interest; window_label(day), needed if its matches have a breakout_day; and EXIT_PLANS
-# (market.ExitPlan) with MAIN_WINDOW_LAST_DAY, without which there is no backtest.
+# (market.ExitPlan) with MAIN_WINDOW_LAST_DAY, without which there is no backtest and there are no
+# paper trades.
 STRATEGIES = [ipo_breakout]
 
 CHART_NAMES = {Timeframe.M15: "15-minute", Timeframe.H1: "1-hour", Timeframe.D1: "daily"}
@@ -222,6 +223,16 @@ def market_open(
     )
 
 
+def in_session(now: datetime, holidays: set[date], scan: Scan | None) -> bool:
+    """Whether NSE trades at `now`; `scan` knows of a special session."""
+    today = now.date()
+    if not session_open(today) <= now < session_close(today):
+        return False
+    if TradingCalendar(holidays, set()).is_trading_day(today):
+        return True
+    return bool(scan and scan.now.date() == today and scan.market_open)
+
+
 def money(value: Decimal) -> str:
     return f"{value:,.2f}"
 
@@ -298,8 +309,9 @@ def match_lines(match: Match, sample: bool) -> list[str]:
         f"  Longer hold: sell one third at +{ipo_breakout.FIRST_TARGET_PCT}% ({first}). "
         f"Sell the rest at the next open after a daily close "
         f"{ipo_breakout.LONG_TRAIL_PCT}% below the highest daily high.",
-        "  This app does not follow the trade after you buy. It is shown until "
-        f"{match.shown_until:%d %b %Y} ({ipo_breakout.SHOWN_DAYS} trading days after the breakout).",
+        "  A main-window signal is followed as a paper trade on the page (--live --web, PORTFOLIO). "
+        f"It is shown here until {match.shown_until:%d %b %Y} "
+        f"({ipo_breakout.SHOWN_DAYS} trading days after the breakout).",
     ]
     return lines
 

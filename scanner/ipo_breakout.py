@@ -46,7 +46,7 @@ RAISED_STOP_PCT = Decimal("1")
 FIRST_TARGET_PCT = Decimal("25")
 SECOND_TARGET_PCT = Decimal("50")
 
-# Exit plans: printed with a signal, followed only in the backtest.
+# Exit plans: printed with a signal, followed in the backtest and by the paper trades.
 SHORT_TRAIL_PCT = Decimal("15")
 SHORT_MAX_TRADING_DAYS = 120
 LONG_TRAIL_PCT = Decimal("25")

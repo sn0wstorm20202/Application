@@ -349,9 +349,14 @@ def test_page_files():
     assert set(files) == {"index.html", "terminal.css", "terminal.js"}
     everything = "".join(files.values())
     for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "parseFloat",
-                   "Storage", "eval(", "bloomberg", "Bloomberg", "http://", "@import", "url("):
+                   "sessionStorage", "eval(", "bloomberg", "Bloomberg", "http://", "@import", "url("):
         assert banned not in everything
     assert everything.count("https://") == 1  # the check before a link is made
+    # The browser remembers one thing only: SHORTER or LONGER HOLD.
+    uses = re.findall(r"localStorage.*", everything)
+    assert uses == ["localStorage.getItem(HOLD_KEY);", "localStorage.setItem(HOLD_KEY, name);"]
+    assert everything.count("Storage") == len(uses)
+    assert everything.count('var HOLD_KEY = "scanner.hold";') == 1
     assert not re.search(r"<style|style=|<script(?![^>]*\bsrc=)|\son\w+=", files["index.html"])
     assert ".style." not in files["terminal.js"]
 

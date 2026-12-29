@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from decimal import Decimal, InvalidOperation
@@ -72,6 +73,17 @@ INSTRUMENTS_RETRY_AGE = timedelta(minutes=10)  # when a symbol is not in the sav
 QUOTES_PER_CALL = 1000
 
 Fetch = Callable[[str, str], tuple[int, bytes]]
+
+
+@dataclass(frozen=True)
+class Quote:
+    """One share now. A quote has no date, so before the first trade it may be of the day before."""
+
+    price: Decimal
+    open: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    prev_close: Decimal | None
 
 
 def read_token(path: Path = ENV_FILE) -> str:
@@ -336,6 +348,27 @@ class IndmoneyFeed:
             return caps
         except (TypeError, AttributeError):
             raise ValueError("INDmoney's answer was not in the documented format") from None
+
+    def live_quotes(self, codes: dict[str, str]) -> dict[str, Quote]:
+        """The quote by symbol of `codes` (scrip code by symbol). A share without a price is
+        left out."""
+        found: dict[str, Quote] = {}
+        symbols = list(codes)
+        for i in range(0, len(symbols), QUOTES_PER_CALL):
+            batch = symbols[i:i + QUOTES_PER_CALL]
+            quotes = self._quotes([codes[symbol] for symbol in batch])
+            for symbol in batch:
+                quote = quotes[codes[symbol]]
+                if not isinstance(quote, dict):
+                    continue
+                values = [
+                    Decimal(value) if type(value) in (int, Decimal) and value > 0 else None
+                    for value in map(quote.get, (
+                        "live_price", "day_open", "day_high", "day_low", "prev_close"))
+                ]
+                if values[0] is not None:
+                    found[symbol] = Quote(*values)
+        return found
 
     def _quotes(self, codes: list[str]) -> dict:
         """The quote of each scrip code, {} where INDmoney has none."""

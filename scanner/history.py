@@ -1,6 +1,6 @@
 """Candles of completed days from INDmoney, each fetched once and kept in the data folder.
 
-HistoryFeed serves the backtest, LiveFeed the live scan.
+HistoryFeed serves the backtest, LiveFeed the live scan, PaperFeed the paper trades.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from scanner.market import IST, Candle, Company, Timeframe
 
 INTRADAY_FROM = date(2024, 8, 1)  # INDmoney has only daily candles for earlier listings
 LIVE_FOLDER = "live"  # in the data folder; not the backtest's, as two threads must not share files
+PAPER_FOLDER = "paper"  # in the data folder, likewise
 CODES_PER_CALL = 5
 CHECK_AT = time(9, 0)  # a split is worked in on its morning
 ASK_AGAIN = timedelta(hours=1)  # for all days of a company whose kept ones look wrong
@@ -168,6 +169,37 @@ class HistoryFeed(IndmoneyFeed):
             first = end
         return kept
 
+    def _latest(self, tf: Timeframe, codes: list[str], first: date) -> dict:
+        """The rows of each code since `first`, or its ValueError. Raises ValueError for them all."""
+        start = datetime.combine(first, time(0), IST)
+        today = self._now.date()
+        body = self._get(
+            f"/market/historical/{INTERVALS[tf]}",
+            **{"scrip-codes": ",".join(codes), "start_time": _epoch_ms(start),
+               "end_time": _epoch_ms(self._now + timedelta(seconds=1))},
+        )
+        try:
+            answer = json.loads(body, parse_float=str)
+            if answer.get("success") is not True:
+                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
+            data = answer["data"]
+            found: dict = {}
+            for code in codes:
+                if code not in data:
+                    found[code] = ValueError(f"INDmoney has no {CHART_NAMES[tf]} data for {code}")
+                    continue
+                try:
+                    rows = data[code]["candles"] or []
+                    found[code] = [
+                        row for row in rows
+                        if _is_of(row, today) or first <= _day(row) < today
+                    ]
+                except (KeyError, TypeError):
+                    found[code] = ValueError("INDmoney's answer was not in the documented format")
+            return found
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
+            raise ValueError("INDmoney's answer was not in the documented format") from None
+
     def _is_hole(self, first: date, end: date) -> bool:
         """Whether a window from `first` to before `end` without a candle may be a fault."""
         return True
@@ -305,37 +337,6 @@ class LiveFeed(HistoryFeed):
         if differ():
             for tf in Timeframe:
                 self._ready[company.symbol, tf] = contradiction
-
-    def _latest(self, tf: Timeframe, codes: list[str], first: date) -> dict:
-        """The rows of each code since `first`, or its ValueError. Raises ValueError for them all."""
-        start = datetime.combine(first, time(0), IST)
-        today = self._now.date()
-        body = self._get(
-            f"/market/historical/{INTERVALS[tf]}",
-            **{"scrip-codes": ",".join(codes), "start_time": _epoch_ms(start),
-               "end_time": _epoch_ms(self._now + timedelta(seconds=1))},
-        )
-        try:
-            answer = json.loads(body, parse_float=str)
-            if answer.get("success") is not True:
-                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
-            data = answer["data"]
-            found: dict = {}
-            for code in codes:
-                if code not in data:
-                    found[code] = ValueError(f"INDmoney has no {CHART_NAMES[tf]} data for {code}")
-                    continue
-                try:
-                    rows = data[code]["candles"] or []
-                    found[code] = [
-                        row for row in rows
-                        if _is_of(row, today) or first <= _day(row) < today
-                    ]
-                except (KeyError, TypeError):
-                    found[code] = ValueError("INDmoney's answer was not in the documented format")
-            return found
-        except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
-            raise ValueError("INDmoney's answer was not in the documented format") from None
 
     def _completed(self, company: Company) -> dict[Timeframe, list[dict]]:
         """The rows of the days before today, from disk as far as they can be trusted."""
@@ -481,3 +482,155 @@ class LiveFeed(HistoryFeed):
                 pass
         found[Timeframe.D1].sort(key=lambda c: c.start)
         return found
+
+
+class PaperFeed(HistoryFeed):
+    """Candles of the open paper trades, each asked for as if listed on its buy day.
+
+    `company.listing_date` is therefore the buy day, and the trade is followed however old the
+    listing is.
+    """
+
+    nse_files = 8
+
+    def __init__(
+        self,
+        folder: Path,
+        now: datetime,
+        fetch: Fetch = http_get,
+        token: str | None = None,
+        nse_fetch: nse_daily.Fetch = http_get,
+    ) -> None:
+        super().__init__(folder, now, fetch=fetch, token=token, nse_fetch=nse_fetch)
+        self._nse_kept = nse_daily.NseDaily(self.folder / nse_daily.FOLDER, nse_fetch, 0)
+
+    def _read(self, company: Company, tf: Timeframe) -> dict | None:
+        """The kept file if it is of this buy day, else None."""
+        kept = load(self._path(company.symbol, tf))
+        try:
+            if (
+                kept["from"] != company.listing_date.isoformat()
+                or date.fromisoformat(kept["until"]) > self._now.date()  # the clock was ahead
+                or not isinstance(kept["rows"], list)
+            ):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        return kept
+
+    def _times(self, kept: dict | None) -> dict:
+        return {"checked": self._now.isoformat()}
+
+    def _checked(self, kept: dict) -> datetime | None:
+        try:
+            checked = datetime.fromisoformat(kept["checked"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return checked if checked.tzinfo else None
+
+    def chart(self, company: Company, tf: Timeframe, through: date) -> list[Candle]:
+        """As the base, but a day read before CHECK_AT of the next one is read once more.
+
+        A candle can still be corrected, or old prices rescaled, until that morning.
+        """
+        listing = company.listing_date
+        through = min(through, self._now.date() - timedelta(days=1))
+        settled = datetime.combine(through + timedelta(days=1), CHECK_AT, IST)
+        if (
+            self._now >= settled
+            and through >= listing
+            and (tf is Timeframe.D1 or listing >= INTRADAY_FROM)
+        ):
+            kept = self._read(company, tf)
+            if kept is not None and not kept.get("hole", True):
+                checked = self._checked(kept)
+                if date.fromisoformat(kept["until"]) > through and (
+                    checked is None or checked < settled
+                ):
+                    self._fetch_rows(company, tf, kept, through)
+        return super().chart(company, tf, through)
+
+    def read_at(self, company: Company) -> datetime | None:
+        """When the kept daily candles were last read from INDmoney."""
+        try:
+            kept = self._read(company, Timeframe.D1)
+        except OSError:
+            return None
+        return None if kept is None else self._checked(kept)
+
+    def kept(self, company: Company) -> dict[Timeframe, list[Candle]]:
+        """The candles on disk, without any request."""
+        bought, today = company.listing_date, self._now.date()
+        found: dict[Timeframe, list[Candle]] = {}
+        said = len(self.problems)
+        try:
+            for tf in Timeframe:
+                kept = self._read(company, tf)
+                rows = [] if kept is None else [
+                    row for row in kept["rows"] if not _is_of(row, today)
+                ]
+                found[tf] = self._candles(company.symbol, tf, rows)
+        finally:
+            del self.problems[said:]  # a real load reports what is wrong
+        daily = found[Timeframe.D1]
+        have = {c.start.date() for c in daily}
+        traded = {c.start.date() for tf in (Timeframe.M15, Timeframe.H1) for c in found[tf]}
+        # Days that INDmoney lacks, from the NSE files that are already saved.
+        days = set(traded)
+        if not daily and traded:
+            days |= {bought + timedelta(days=i) for i in range((today - bought).days)}
+        for day in sorted(days - have):
+            try:
+                daily.append(self._nse_kept.candle(company.symbol, day))
+            except (ValueError, OSError):
+                pass
+        daily.sort(key=lambda c: c.start)
+        return found
+
+    def recheck(self, company: Company) -> None:
+        """Compare a year of kept days with INDmoney's, and fetch all again if they differ."""
+        yesterday = self._now.date() - timedelta(days=1)
+        if yesterday < company.listing_date:
+            return
+        kept = self._read(company, Timeframe.D1)
+        self._fetch_rows(company, Timeframe.D1, kept, yesterday)
+
+    def today(self, symbols: list[str]) -> tuple[dict[str, Candle], dict[str, Candle]]:
+        """(official candles of today from the chart, candles made of the quote), by symbol.
+
+        Only for a trading day from DAILY_FINAL on. The quote is asked only where the chart was
+        answered and has nothing of today. A share in neither is to be asked again.
+        """
+        today = self._now.date()
+        codes: dict[str, str] = {}
+        for symbol in symbols:
+            try:
+                codes[symbol] = self._scrip_code(symbol)
+            except ValueError:
+                continue
+        official: dict[str, Candle] = {}
+        quoted: dict[str, Candle] = {}
+        listed = list(codes)
+        for i in range(0, len(listed), CODES_PER_CALL):
+            batch = listed[i:i + CODES_PER_CALL]
+            try:
+                rows = self._latest(Timeframe.D1, [codes[symbol] for symbol in batch], today)
+            except ValueError:
+                rows = {}
+            for symbol in batch:
+                latest = rows.get(codes[symbol])
+                if not isinstance(latest, list):
+                    continue
+                of_today = [row for row in latest if _is_of(row, today)]
+                if of_today:  # a row that cannot be used is no reason to take the quote
+                    for candle in self._candles(symbol, Timeframe.D1, of_today):
+                        if candle.start.date() == today:
+                            official[symbol] = candle
+                    continue
+                try:
+                    daily = self.add_missing_days(symbol, [], {today})
+                except ValueError:
+                    continue
+                if daily:
+                    quoted[symbol] = daily[-1]
+        return official, quoted

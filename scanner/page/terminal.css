@@ -70,7 +70,9 @@ td.detail { padding: 4px 6px 8px 30px; white-space: normal; background: #0A0A0A;
 .news ol { list-style: decimal inside; padding: 1px 6px; }
 .news p { padding: 1px 6px; }
 
-body.backtest .live-view, body:not(.backtest) #backtest-panel { display: none; }
+body.backtest .live-view, body:not(.backtest) #backtest-panel,
+body.setups .live-view, body.portfolio .live-view,
+body:not(.setups):not(.portfolio) #paper-panel { display: none; }
 #backtest-panel { flex: 1 1 0; min-height: 120px; }
 .run { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 2px 6px; }
 #run { padding: 0 8px; background: #F7941D; color: #000000; }
@@ -81,6 +83,21 @@ body.backtest .live-view, body:not(.backtest) #backtest-panel { display: none; }
 #backtest th { white-space: pre-line; }
 #backtest > div > div, #backtest p { padding: 1px 6px; }
 
+#paper-panel { flex: 1 1 0; min-height: 120px; }
+#paper-panel .scroll { flex: 1 1 0; }
+#paper-holds button { padding: 0 8px; }
+#paper-holds button[aria-pressed="true"] { background: #F7941D; color: #000000; }
+#paper-panel table { width: auto; margin-bottom: 4px; }
+#paper-panel td.detail div { white-space: normal; }
+/* Scrolled sideways, the symbol and the texts across the table stay in sight. */
+#paper-panel .pin { position: sticky; left: 0; z-index: 1; background: #000000; }
+#paper-panel thead th { z-index: 2; }
+#paper-panel thead th.pin { z-index: 3; background: #2B2B2B; }
+#paper-panel .stuck { position: sticky; left: 6px; width: fit-content; max-width: calc(100vw - 60px); }
+#paper-panel td.detail .stuck { left: 30px; max-width: calc(100vw - 80px); }
+#paper-panel td.verdict > div { min-width: 26ch; }
+#paper-panel td.verdict > div.check { max-width: 44ch; margin: 1px 0 3px; }
+
 /* Old data is grey, so it cannot be read as current. */
 body.down .status, body.down .status *, body.down .band, body.down .band *,
 body.down section, body.down section *, body.down .legend,
@@ -89,9 +106,11 @@ body.down .band, body.down .band .box, body.down .news { background: #1E1E1E; }
 body.down section h2, body.down section h3, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
 body.down .band button[aria-pressed="true"] { background: #4A4A4A; }
 body.down #run { background: #1E1E1E; }
+body.down #paper-holds button[aria-pressed="true"] { background: #4A4A4A; }
 
 @media (max-width: 899px) {
   body { display: block; height: auto; overflow: visible; }
   #signals-panel, .news { max-height: none; }
   .scroll { overflow: visible; overflow-x: auto; }
+  #paper-panel .scroll { flex: none; }  /* else no height at all without that of the window */
 }

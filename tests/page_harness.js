@@ -1,5 +1,6 @@
 // Runs terminal.js against a minimal stand-in for the browser and prints what the page showed.
 // Usage: node page_harness.js <terminal.js>, the /api/state answer on stdin.
+// With "paper" in the answer the paper views are gone through instead of the rest.
 "use strict";
 const fs = require("fs");
 const vm = require("vm");
@@ -19,7 +20,11 @@ function node(tag) {
     setAttribute(name, value) { this.attributes[name] = value; },
     getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; },
     addEventListener(type, run) { if (type === "click") this.click = run; },
-    querySelectorAll() { return []; },
+    focus() { document.activeElement = this; },
+    querySelectorAll(tag) {
+      return this.children.flatMap(
+        (c) => (c.tag === tag ? [c] : []).concat(c.querySelectorAll(tag)));
+    },
     classList: {
       toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
       contains(name) { return classes.has(name); },
@@ -41,8 +46,16 @@ let reply = null;   // how the next request is answered
 let posted = [];    // every POST sent
 let postReply = null;
 
+const kept = {};        // what the page remembers in the browser
+if (answer.paper && answer.paper.stored) kept["scanner.hold"] = answer.paper.stored;
+const broken = () => { throw new Error("blocked"); };
+
 const context = {
   document,
+  localStorage: answer.paper && answer.paper.throws ? {getItem: broken, setItem: broken} : {
+    getItem: (key) => (key in kept ? kept[key] : null),
+    setItem: (key, value) => { kept[key] = String(value); },
+  },
   Date: class extends Date { static now() { return now; } },
   AbortController,
   setTimeout(run, ms) { const t = {run, ms}; timeouts.push(t); return t; },
@@ -177,6 +190,87 @@ async function views() {   // the LIVE and BACKTEST views
   }
 }
 
+async function papers() {   // the TRADE SETUPS and PORTFOLIO views
+  const view = (number) => byId("strategies").children[0].children[number];
+  const buttons = (id) => byId(id).querySelectorAll("button");
+  const named = (id, key) => buttons(id).find((b) => b.getAttribute("data-key") === key);
+  function lookAt(name) {
+    seen[name] = {
+      body: ["backtest", "setups", "portfolio"].filter((c) => document.body.classList.contains(c)),
+      title: byId("#paper-panel h2").textContent,
+      text: byId("paper-text").textContent,
+      error: byId("paper-error").hidden ? null : byId("paper-error").textContent,
+      labels: byId("paper-labels").textContent,
+      shown: ["setups", "portfolio"].filter((id) => !byId(id).hidden),
+      setups: byId("setups").textContent,
+      portfolio: byId("portfolio").textContent,
+      classes: classesOf(byId("setups")).concat(classesOf(byId("portfolio"))),
+      holds: byId("paper-holds").children.map(
+        (b) => [b.textContent, b.getAttribute("aria-pressed")]),
+      adds: buttons("setups").filter((b) => b.textContent === "ADD").map((b) => b.disabled),
+      scroll: byId("setups").scrollTop,
+      focused: document.activeElement && document.activeElement.getAttribute("data-key"),
+      views: byId("strategies").children[0].children.slice(1).map((b) => b.textContent),
+      signals: byId("signals").textContent,
+      kept: {...kept},
+    };
+  }
+  await next(good(answer));
+  view(3).click();
+  lookAt("setups");
+  const open = named("setups", answer.paper.row);
+  if (!open) return lookAt("nothing");
+  open.click();
+  named("setups", answer.paper.row).focus();
+  byId("setups").scrollTop = 50;
+  lookAt("opened");
+  await next(good(answer.paper.later));
+  lookAt("refreshed");
+  view(4).click();
+  lookAt("portfolio");
+  if (byId("paper-holds").children.length > 1) byId("paper-holds").children[1].click();
+  lookAt("longer");
+  view(3).click();
+  lookAt("setups_longer");
+  const add = () => buttons("setups").find((b) => b.textContent === "ADD");
+  let release;
+  postReply = () => new Promise((done) => { release = done; });
+  add().click();
+  await settle();
+  lookAt("add_pending");
+  seen.posted = posted.slice();
+  release({status: 200, json: () => Promise.resolve({message: ""})});
+  await settle();
+  await next(() => Promise.reject(new Error("refused")));
+  lookAt("down");
+  await next(good(answer));
+  lookAt("recovered");
+  await next(good({...answer, papers: undefined}));
+  lookAt("old_backend");
+  view(4).click();
+  lookAt("old_backend_portfolio");
+  view(1).click();
+  lookAt("old_backend_live");
+}
+
+async function refusedAdd() {
+  byId("strategies").children[0].children[3].click();
+  postReply = () => Promise.resolve(
+    {status: 409, json: () => Promise.resolve({message: "LATE is already a paper trade."})});
+  byId("setups").querySelectorAll("button").find((b) => b.textContent === "ADD").click();
+  await settle();
+  seen.refused_add = {
+    text: byId("paper-text").textContent,
+    adds: byId("setups").querySelectorAll("button")
+      .filter((b) => b.textContent === "ADD").map((b) => b.disabled),
+    posted: posted.slice(),
+  };
+  if (!answer.paper.message_later) return;
+  now += 60000;  // a minute later the backend has something else to say
+  await next(good({...answer, papers: [{...answer.papers[0], message: answer.paper.message_later}]}));
+  seen.after_refused_add = {text: byId("paper-text").textContent};
+}
+
 async function next(how) {   // fire the 5 second timer and let the answer arrive
   reply = how;
   const poll = timeouts.filter((t) => t.ms === 5000).pop();
@@ -189,6 +283,11 @@ async function next(how) {   // fire the 5 second timer and let the answer arriv
   reply = good(answer);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), context);
   await settle();
+  if (answer.paper) {
+    await (answer.paper.refuse ? refusedAdd() : papers());
+    process.stdout.write(JSON.stringify(seen));
+    return;
+  }
   look("good");
   await next(good({...answer, scan: {...answer.scan, overdue: true}}));
   look("overdue");

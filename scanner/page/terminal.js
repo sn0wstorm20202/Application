@@ -3,6 +3,9 @@
 var POLL_AFTER_MS = 5000;
 var LIMIT_MS = 4000;
 var STALE_MS = 15000;
+var HOLD_KEY = "scanner.hold";  // the only thing the browser remembers
+var NEW_VERSION = "These views need the new version of the scanner. Stop it with Ctrl+C "
+  + "and start it again.";
 
 var lastGood = null;   // browser time of the last good answer
 var lastTime = "";     // backend time in that answer
@@ -11,12 +14,16 @@ var busy = false;
 var timer = null;
 var shown = {};        // what each table was built from, as JSON text
 var openSlug = null;
-var choices = [];      // the LIVE and BACKTEST buttons
+var choices = [];      // the view buttons of every strategy
 var state = null;
 var chosen = {number: 1, view: "live"};
 var isDown = false;
 var starting = false;  // a POST is under way
 var runMessage = "";   // why the last RUN did not start
+var holdName = remembered();  // SHORTER or LONGER HOLD, for both paper views
+var openRows = {};     // paper rows that are open, by strategy and symbol
+var adding = false;    // the answer to ADD is awaited
+var addMessage = "";   // why the last ADD was refused
 
 function el(tag, text, className) {
   var node = document.createElement(tag);
@@ -277,32 +284,272 @@ function showBacktest() {
   }
 }
 
-function run() {
-  starting = true;
-  runMessage = "";
-  showBacktest();
+function remembered() {
+  try {
+    return localStorage.getItem(HOLD_KEY);
+  } catch (error) {
+    return null;
+  }
+}
+
+function chooseHold(name) {
+  holdName = name;
+  try {
+    localStorage.setItem(HOLD_KEY, name);
+  } catch (error) {
+    // not remembered then
+  }
+  showPaper();
+}
+
+// A POST of this page. `answered` gets "" or why it was refused.
+function post(address, word, done, answered) {
   var control = new AbortController();
   var limit = setTimeout(function () { control.abort(); }, LIMIT_MS);
   var unanswered = "The backend did not answer.";
   // No `mode` here: with this page's referrer policy, "same-origin" would send Origin: null.
-  fetch("/api/backtest/" + chosen.number,
-    {method: "POST", headers: {"X-Scanner": "run"}, signal: control.signal})
+  fetch(address, {method: "POST", headers: {"X-Scanner": word}, signal: control.signal})
     .then(function (response) {
-      if (response.status === 202) return "";
+      if (response.status === done) return "";
       return response.json().then(function (answer) { return answer.message || unanswered; });
     })
     .catch(function () { return unanswered; })
     .then(function (message) {
       clearTimeout(limit);
-      starting = false;
-      runMessage = message;
-      showBacktest();
+      answered(message);
       poll();
     });
 }
 
+function run() {
+  starting = true;
+  runMessage = "";
+  showBacktest();
+  post("/api/backtest/" + chosen.number, "run", 202, function (message) {
+    starting = false;
+    runMessage = message;
+    showBacktest();
+  });
+}
+
+function add(symbol) {
+  adding = true;
+  addMessage = "";
+  showPaper();
+  post("/api/paper/" + chosen.number + "/add/" + encodeURIComponent(symbol), "add", 200,
+    function (message) {
+      adding = false;
+      addMessage = message;
+      showPaper();
+    });
+}
+
+function signed(value) {
+  if (value === null) return "num";
+  return value.charAt(0) === "-" ? "num negative" : "num signal";
+}
+
+function rowKey(row) {
+  return chosen.number + " " + row.symbol;
+}
+
+function symbolCell(row) {
+  var made = el("td", null, "white pin");
+  var button = el("button", row.symbol);
+  var key = rowKey(row);
+  button.type = "button";
+  button.setAttribute("data-key", key);
+  button.setAttribute("aria-expanded", String(openRows[key] === true));
+  button.addEventListener("click", function () {
+    openRows[key] = !openRows[key];
+    showPaper();
+  });
+  made.appendChild(button);
+  return made;
+}
+
+function paperDetail(row) {
+  var box = el("div", null, "stuck");
+  if (row.booked !== undefined) {
+    box.appendChild(el("div", "Booked P&L " + orNa(row.booked) + ", open P&L " + orNa(row.open)
+      + ", costs " + orNa(row.costs)));
+    if (!row.sales.length) box.appendChild(el("div", "No sale yet.", "dim"));
+    row.sales.forEach(function (line) { box.appendChild(el("div", line)); });
+  }
+  row.notes.forEach(function (line) { box.appendChild(el("div", line, "warn")); });
+  if (!box.children.length) box.appendChild(el("div", "No notes.", "dim"));
+  return box;
+}
+
+// columns: [heading, numeric, function (row) giving the cell]
+function paperRows(body, columns, rows) {
+  rows.forEach(function (row) {
+    var line = body.insertRow();
+    columns.forEach(function (column) { line.appendChild(column[2](row)); });
+    if (openRows[rowKey(row)]) {
+      wideRow(body, columns.length, null, "detail").appendChild(paperDetail(row));
+    }
+  });
+}
+
+function paperTable(columns) {
+  var numeric = [];
+  columns.forEach(function (column, i) { if (column[1]) numeric.push(i); });
+  var made = table(columns.map(function (column) { return column[0]; }), numeric);
+  made.children[0].children[0].children[0].className = "pin";  // the SYMBOL heading
+  return made;
+}
+
+function text(heading, name, kind) {
+  return [heading, false, function (row) { return cell(row[name], kind || ""); }];
+}
+
+function number(heading, name) {
+  return [heading, true, function (row) { return cell(row[name], "num"); }];
+}
+
+function gain(heading, name) {
+  return [heading, true, function (row) { return cell(row[name], signed(row[name])); }];
+}
+
+function statusCell(row) {
+  var made = el("td", null, "verdict wrap " + row.tone);
+  made.appendChild(el("div", row.status));
+  // "if": an older backend does not send it
+  if (row.check) made.appendChild(el("div", row.check, "check"));
+  if (row.can_add) {
+    var button = el("button", "ADD", "add");
+    button.type = "button";
+    button.disabled = adding || isDown;
+    button.setAttribute("data-key", "add " + rowKey(row));
+    button.addEventListener("click", function () { add(row.symbol); });
+    made.appendChild(button);
+  }
+  return made;
+}
+
+function setupsView(hold) {
+  var box = el("div");
+  var totals = table(["TOTALS", "TRADES", "OPEN", "CLOSED", "WIN RATE", "P&L RS"], [1, 2, 3, 4, 5]);
+  hold.setups.totals.forEach(function (total) {
+    var line = totals.tBodies[0].insertRow();
+    [[total.name, "white"], [total.trades, "num"], [total.open, "num"], [total.closed, "num"],
+      [total.win_rate, "num"], [total.pnl, signed(total.pnl)]].forEach(function (pair) {
+      line.appendChild(cell(pair[0], pair[1]));
+    });
+  });
+  box.appendChild(totals);
+
+  var columns = [["SYMBOL", false, symbolCell], ["STATUS", false, statusCell],
+    gain("P&L RS", "pnl"), gain("P&L %", "pnl_pct"), text("COMPANY", "name", "wrap"),
+    text("MARK", "origin", "white"), number("DAY", "day"),
+    ["WINDOW", false, function (row) { return cell(row.window, "wrap " + row.window_tone); }],
+    text("FIRST CHART", "chart"), number("BOUGHT", "bought"), number("BUY", "buy"),
+    number("SHARES", "shares"), number("AMOUNT", "amount"), number("FIRST STOP", "stop"),
+    number("+25%", "target_25")];
+  if (hold.second_target) columns.push(number("+50%", "target_50"));
+  columns.push(text("EXIT", "exit"));
+  var result = paperTable(columns);
+  var body = result.tBodies[0];
+  hold.setups.groups.forEach(function (group) {
+    var line = body.insertRow();
+    line.className = "group";
+    var heading = el("td");
+    heading.appendChild(el("div", group.name + " (" + group.rows.length + ")", "stuck"));
+    heading.colSpan = columns.length;
+    line.appendChild(heading);
+    paperRows(body, columns, group.rows);
+  });
+  box.appendChild(result);
+  return box;
+}
+
+function portfolioView(hold) {
+  var box = el("div");
+  var totals = table(hold.portfolio.totals.map(function (pair) { return pair[0]; }),
+    hold.portfolio.totals.map(function (_, i) { return i; }));
+  var line = totals.tBodies[0].insertRow();
+  hold.portfolio.totals.forEach(function (pair) {
+    line.appendChild(cell(pair[1], pair[0].indexOf("P&L") >= 0 ? signed(pair[1]) : "num"));
+  });
+  box.appendChild(totals);
+
+  var columns = [["SYMBOL", false, symbolCell], ["STATUS", false, statusCell],
+    gain("P&L RS", "pnl"), gain("P&L %", "pnl_pct"), number("BOUGHT", "bought"),
+    number("DAYS", "days"), number("SHARES LEFT", "shares"), number("BUY", "buy"),
+    number("PRICE", "price"),
+    ["PRICE OF", false, function (row) {
+      return cell(row.price_text, row.price_old ? "warn" : "");
+    }],
+    number("NEXT TARGET", "target"),
+    number("HIGHEST HIGH", "highest"), number("DROP", "drop"), number("TRAIL LEVEL", "trail"),
+    number("STOP NOW", "stop")];
+  if (hold.days_limit) columns.push(number("DAYS LEFT", "days_left"));
+  var result = paperTable(columns);
+  paperRows(result.tBodies[0], columns, hold.portfolio.rows);
+  if (!hold.portfolio.rows.length) {
+    wideRow(result.tBodies[0], columns.length, "No open paper trades.", "empty");
+  }
+  box.appendChild(result);
+  return box;
+}
+
+function redrawPaper(name, data, make) {
+  if (!changed(name, data)) return;
+  var box = byId(name);
+  var focused = document.activeElement && document.activeElement.getAttribute("data-key");
+  var node = make();
+  replaceKeepingScroll(box, node);
+  if (focused) {
+    Array.prototype.forEach.call(node.querySelectorAll("button"), function (button) {
+      if (button.getAttribute("data-key") === focused) button.focus({preventScroll: true});
+    });
+  }
+}
+
+function showPaper() {
+  if (!state) return;
+  var view = chosen.view === "portfolio" ? "portfolio" : "setups";
+  var paper = state.papers && state.papers[chosen.number - 1];
+  var holds = paper ? paper.holds : [];
+  var hold = holds.filter(function (h) { return h.name === holdName; })[0] || holds[0];
+  document.querySelector("#paper-panel h2").textContent =
+    (view === "portfolio" ? "PORTFOLIO" : "TRADE SETUPS") + " - PAPER TRADES"
+    + (isDown ? " OLD" : "");
+  byId("paper-text").textContent = !paper ? NEW_VERSION
+    : [addMessage, paper.status || paper.message].filter(Boolean).join(" ");
+  byId("paper-error").textContent = (paper && paper.error) || "";
+  byId("paper-error").hidden = !(paper && paper.error);
+  var names = holds.map(function (h) { return h.name; });
+  if (changed("holds", [names, hold && hold.name])) {
+    fill(byId("paper-holds"), names.map(function (name) {
+      var button = el("button", name.toUpperCase());
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(name === hold.name));
+      button.addEventListener("click", function () { chooseHold(name); });
+      return button;
+    }));
+  }
+  var labels = paper ? paper.labels : [];
+  if (changed("labels", labels)) {
+    fill(byId("paper-labels"), labels.map(function (line) { return el("li", line); }));
+  }
+  byId("setups").hidden = view !== "setups";
+  byId("portfolio").hidden = view !== "portfolio";
+  var opened = Object.keys(openRows).filter(function (key) { return openRows[key]; });
+  // Without anything to show, neither table may keep what it had.
+  (hold ? [view] : ["setups", "portfolio"]).forEach(function (name) {
+    redrawPaper(name, [chosen.number, hold || null, opened, adding || isDown], function () {
+      if (!hold) return el("div");
+      return name === "portfolio" ? portfolioView(hold) : setupsView(hold);
+    });
+  });
+}
+
 function markChosen() {
-  document.body.classList.toggle("backtest", chosen.view === "backtest");
+  ["backtest", "setups", "portfolio"].forEach(function (view) {
+    document.body.classList.toggle(view, chosen.view === view);
+  });
   choices.forEach(function (choice) {
     var pressed = choice.number === chosen.number && choice.view === chosen.view;
     choice.button.setAttribute("aria-pressed", String(pressed));
@@ -312,11 +559,13 @@ function markChosen() {
 function choose(number, view) {
   chosen = {number: number, view: view};
   runMessage = "";
+  addMessage = "";
   markChosen();
   if (!state) return;
   showSignals();
   showIpos();
   showBacktest();
+  showPaper();
 }
 
 function showStrategies() {
@@ -325,8 +574,10 @@ function showStrategies() {
   fill(byId("strategies"), state.strategies.map(function (s) {
     var box = el("span", null, "choice");
     box.appendChild(el("span", s.number + ") " + s.name));
-    ["live", "backtest"].forEach(function (view) {
-      var button = el("button", view.toUpperCase());
+    [["live", "LIVE"], ["backtest", "BACKTEST"], ["setups", "TRADE SETUPS"],
+      ["portfolio", "PORTFOLIO"]].forEach(function (pair) {
+      var view = pair[0];
+      var button = el("button", pair[1]);
       button.type = "button";
       button.addEventListener("click", function () { choose(s.number, view); });
       choices.push({number: s.number, view: view, button: button});
@@ -406,7 +657,8 @@ function showAll(down) {
   showStatus(down);
   showAlarms(down);
   showTitles(down);
-  showBacktest();  // last, so that nothing wrong in it can hide an alarm
+  showBacktest();  // after the alarms, so that nothing wrong in it can hide one
+  showPaper();  // last, for the same reason
 }
 
 function good(answer) {
