@@ -1,0 +1,81 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { background: #000000; color-scheme: dark; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  color: #FFA028;
+  font: 12px/16px Consolas, "Lucida Console", "Courier New", monospace;
+}
+
+body > * { flex: none; }
+
+.bar { display: flex; justify-content: space-between; padding: 1px 6px; background: #3A3A3A; color: #F2F2F2; }
+
+.status { display: flex; flex-wrap: wrap; gap: 0 24px; padding: 2px 6px; color: #F2F2F2; }
+.status b { color: #FFA028; font-weight: normal; }
+
+.alarm { padding: 2px 6px; background: #C8102E; color: #FFFFFF; }
+.alarm.sample { background: #F7941D; color: #000000; }
+
+.band { display: flex; flex-wrap: wrap; gap: 0 24px; padding-right: 6px; background: #7A0C1E; color: #FFFFFF; line-height: 20px; }
+.band .box { padding: 0 24px 0 6px; background: #F7941D; color: #000000; }
+.band #strategies { display: flex; flex-wrap: wrap; gap: 0 24px; }
+
+h2 { display: inline-block; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
+
+.panel { display: flex; flex-direction: column; margin-top: 3px; min-height: 0; }
+.panel h2 { align-self: flex-start; }
+#signals-panel { flex: 0 1 auto; max-height: 40%; }
+.panel.list { flex: 1 1 0; min-height: 120px; }
+.scroll { overflow: auto; min-height: 0; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 1px 6px; border-bottom: 1px solid #1E1E1E; text-align: left; vertical-align: top; white-space: nowrap; }
+thead th { position: sticky; top: 0; background: #2B2B2B; color: #C8C8C8; font-weight: normal; vertical-align: bottom; }
+.num { text-align: right; }
+.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 17ch; }
+.white { color: #F2F2F2; }
+.dim { color: #9A8560; }
+.group td { background: #111111; color: #F2F2F2; }
+td.lines { padding-left: 30px; white-space: pre-wrap; color: #9A8560; }
+td.empty { color: #9A8560; }
+
+button { border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+button:hover, button[aria-expanded="true"] { text-decoration: underline; }
+button:focus-visible, a:focus-visible { outline: 1px solid #F2F2F2; }
+a { color: #5CC8E8; }
+
+td.detail { padding: 4px 6px 8px 30px; white-space: normal; background: #0A0A0A; }
+.detail table { width: auto; margin-bottom: 4px; }
+.detail thead th { position: static; }
+.negative { color: #FF5A4F; }
+
+.signal { color: #35D05A; }
+.wait { color: #FFA028; }
+.watch { color: #5CC8E8; }
+.out { color: #9A8560; }
+.warn { color: #FF5A4F; }
+
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0 24px; padding: 2px 6px; color: #9A8560; font-size: 11px; line-height: 14px; }
+
+.news { background: #0B1A38; display: flex; flex-direction: column; max-height: 15%; min-height: 34px; }
+.news h2 { align-self: flex-start; }
+.news ol { list-style: decimal inside; padding: 1px 6px; }
+.news p { padding: 1px 6px; }
+
+/* Old data is grey, so it cannot be read as current. */
+body.down .status, body.down .status *, body.down .band, body.down .band *,
+body.down section, body.down section *, body.down .legend,
+.stale, .stale * { color: #808080 !important; }
+body.down .band, body.down .band .box, body.down .news { background: #1E1E1E; }
+body.down section h2, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
+
+@media (max-width: 899px) {
+  body { display: block; height: auto; overflow: visible; }
+  #signals-panel, .news { max-height: none; }
+  .scroll { overflow: visible; overflow-x: auto; }
+}

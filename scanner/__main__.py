@@ -4,167 +4,41 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from scanner import ipo_breakout
-from scanner.feed import SAMPLE_DIR, CsvFeed, load_companies, load_holidays
-from scanner.market import (
-    IST,
-    Company,
-    Match,
-    State,
-    Timeframe,
-    TradingCalendar,
-    build_candle_set,
-    session_close,
-    session_open,
+from scanner import ipo_breakout, ipos, web
+from scanner.feed import SAMPLE_DIR, CsvFeed, FeedDown, load_companies, load_holidays
+from scanner.indmoney import SETTLE, IndmoneyFeed
+from scanner.market import IST, Company
+from scanner.report import (
+    Feed,
+    Inputs,
+    Scan,
+    disagreements,
+    excluded,
+    holiday_warning,
+    listed_companies,
+    market_open,
+    match_lines,
+    not_listed,
+    scan,
+    when,
 )
-
-# Each strategy is a module with is_excluded(company) and find_match(...).
-STRATEGIES = [ipo_breakout]
 
 HOLIDAYS_FILE = Path(__file__).resolve().parent.parent / "nse_holidays.csv"
 SAMPLE_NOW = datetime(2025, 8, 7, 11, 0, tzinfo=IST)
-CHART_NAMES = {Timeframe.M15: "15-minute", Timeframe.H1: "1-hour", Timeframe.D1: "daily"}
+WEB_PORT = 8765
+WEB_SECONDS = 60  # between scans for the page
 
 
-def make_feed(args: argparse.Namespace) -> CsvFeed:
+def make_feed(args: argparse.Namespace, now: datetime) -> Feed:
     """The only place a data source is chosen."""
+    if args.live:
+        return IndmoneyFeed(args.data_dir, now)
     return CsvFeed(SAMPLE_DIR if args.sample else args.data_dir)
-
-
-def _excluded(company: Company) -> bool:
-    return all(strategy.is_excluded(company) for strategy in STRATEGIES)
-
-
-def scan(
-    feed: CsvFeed, companies: list[Company], holidays: set[date], now: datetime
-) -> tuple[list[Match], list[str]]:
-    matches: list[Match] = []
-    problems: list[str] = []
-
-    def failed(company: Company, error: Exception) -> None:
-        problems.append(f"{company.symbol}: could not be checked ({type(error).__name__}: {error})")
-
-    # All data is read first, because any company's candles can mark a trading day.
-    loaded = []
-    for company in companies:
-        try:
-            loaded.append((company, {tf: feed.get_candles(company, tf) for tf in Timeframe}))
-        except Exception as error:
-            failed(company, error)
-    calendar = TradingCalendar(
-        holidays, {c.start.date() for _, raw in loaded for chart in raw.values() for c in chart}
-    )
-
-    for company, raw in loaded:
-        try:
-            candles = build_candle_set(raw, now)
-            for strategy in STRATEGIES:
-                match, found = strategy.find_match(company, candles, calendar, now)
-                problems.extend(found)
-                if match is not None:
-                    matches.append(match)
-        except Exception as error:
-            failed(company, error)
-
-    order = list(State)
-    matches.sort(key=lambda m: (order.index(m.state), m.company.symbol))
-    return matches, feed.problems + problems
-
-
-def _market_open(
-    feed: CsvFeed, companies: list[Company], holidays: set[date], now: datetime
-) -> bool:
-    today = now.date()
-    if not session_open(today) <= now < session_close(today):
-        return False
-    if TradingCalendar(holidays, set()).is_trading_day(today):
-        return True
-    # A weekend or listed holiday still counts if there are candles (special session).
-    return any(
-        c.start.date() == today and c.start <= now
-        for company in companies
-        for tf in Timeframe
-        for c in feed.get_candles(company, tf)
-    )
-
-
-def _money(value: Decimal) -> str:
-    return f"{value:,.2f}"
-
-
-def _when(moment: datetime) -> str:
-    return f"{moment:%d %b %Y %H:%M}"
-
-
-def _match_lines(match: Match, sample: bool) -> list[str]:
-    prefix = "[SAMPLE] " if sample else ""
-    lines = [
-        f"{prefix}{match.company.name} ({match.company.symbol}) - {match.state.value}",
-        f"  Trading day {match.trading_day} | Listing-day high {_money(match.listing_day_high)}"
-        f" | Data up to {_when(match.data_through)} IST",
-    ]
-    notes = [f"  Note: {note}" for note in match.notes]
-    if match.state is State.SETUP_FORMED:
-        lines += [
-            f"  Setup completed {_when(match.setup_done_at)} IST on the "
-            f"{CHART_NAMES[match.setup_timeframe]} chart",
-            f"  Deepest fall {match.deepest_fall_pct}% below the listing-day high",
-            f"  Can break out until the close on {match.last_breakout_day:%d %b %Y} "
-            f"(trading day {ipo_breakout.LAST_BREAKOUT_DAY})",
-        ]
-        return lines + notes
-
-    for b in match.breakouts:
-        mark = "FIRST" if b.end == match.breakouts[0].end else ""
-        lines.append(
-            f"  {mark:<5}  {CHART_NAMES[b.timeframe]} candle, {_when(b.start)} to {b.end:%H:%M} IST, "
-            f"open {_money(b.open)}, close {_money(b.close)}"
-        )
-    lines += [
-        f"  Buy range: {_money(match.buy_low)} to {_money(match.buy_high)}",
-        f"  Stop loss: {_money(match.stop_loss)}",
-    ]
-    if match.state is State.BREAKOUT_CLOSED:
-        lines.append(
-            f"  Entry: known at the next open, expected {_when(match.entry_expected_at)}"
-        )
-        return lines + notes
-    if match.state is State.ENTRY_UNKNOWN:
-        lines.append(
-            f"  Entry: price unknown, no candle for {_when(match.entry_expected_at)} IST. "
-            "Check the real open."
-        )
-        return lines + notes
-    if match.state is State.SKIPPED:
-        lines.append(f"  Skipped: {match.skip_reason} This is final for this company.")
-        return lines + notes
-
-    first = _money(match.target_25)
-    second = _money(match.target_50)
-    lines.append(f"  Entry: {_money(match.entry_price)} at {_when(match.entry_at)} IST")
-    lines += notes
-    if match.stop_hit_at is not None:
-        lines.append(f"  Stop loss already hit at {_when(match.stop_hit_at)} IST")
-    lines += [
-        f"  Raised stop: once price reaches {_money(match.raise_trigger)} "
-        f"(+{ipo_breakout.RAISE_TRIGGER_PCT}%), move the stop to {_money(match.raised_stop)} "
-        "from the next trading day.",
-        f"  Shorter hold: sell half at +{ipo_breakout.FIRST_TARGET_PCT}% ({first}), "
-        f"the rest at +{ipo_breakout.SECOND_TARGET_PCT}% ({second}). "
-        f"Sell what is left at the next open after a daily close "
-        f"{ipo_breakout.SHORT_TRAIL_PCT}% below the highest daily high, "
-        f"or after {ipo_breakout.SHORT_MAX_TRADING_DAYS} trading days.",
-        f"  Longer hold: sell one third at +{ipo_breakout.FIRST_TARGET_PCT}% ({first}). "
-        f"Sell the rest at the next open after a daily close "
-        f"{ipo_breakout.LONG_TRAIL_PCT}% below the highest daily high.",
-        f"  This app does not follow the trade after day {ipo_breakout.LAST_SHOWN_DAY}.",
-    ]
-    return lines
 
 
 def _print(line: str = "") -> None:
@@ -173,49 +47,143 @@ def _print(line: str = "") -> None:
     print(text.encode("ascii", "replace").decode("ascii"))
 
 
-def run_once(args: argparse.Namespace) -> None:
+def scan_time(args: argparse.Namespace) -> datetime:
+    """The market time to scan."""
     if args.sample:
-        now = SAMPLE_NOW
-    else:
-        now = args.as_of or datetime.now(IST)
-    feed = make_feed(args)
+        return SAMPLE_NOW
+    return args.as_of or datetime.now(IST) - (SETTLE if args.live else timedelta(0))
+
+
+def read_inputs(args: argparse.Namespace, now: datetime) -> Inputs:
+    """Holidays, the IPO list and the companies to scan. Only --live fetches anything."""
+    holidays, problems = load_holidays(HOLIDAYS_FILE)
     data_dir = SAMPLE_DIR if args.sample else Path(args.data_dir)
-    companies, company_problems = load_companies(data_dir / "companies.csv", _excluded)
-    holidays, holiday_problems = load_holidays(HOLIDAYS_FILE)
-    matches, scan_problems = scan(feed, companies, holidays, now)
-    problems = holiday_problems + company_problems + scan_problems
+    if args.live and not args.as_of:
+        book = ipos.refresh(data_dir, datetime.now(IST))
+    elif args.live or args.web:
+        book = ipos.load(data_dir)
+    else:
+        book = ipos.IpoBook([], None, False, [])
+
+    ruled_out: dict[str, Company] = {}
+
+    def left_out(company: Company) -> bool:
+        if excluded(company):
+            ruled_out.setdefault(company.symbol, company)
+            return True
+        return False
+
+    companies: list[Company] = []
+    path = data_dir / "companies.csv"
+    if not args.live or path.exists():  # --live has the IPO list, so the file is optional
+        companies, company_problems = load_companies(path, left_out)
+        problems += company_problems
+    if args.live and args.as_of and not book.ipos and not book.problems:
+        problems.append(
+            "No IPO list is saved yet, so only companies.csv is scanned. Run --live without "
+            "--as-of to collect it."
+        )
+    typed = ruled_out | {company.symbol: company for company in companies}
+
+    listed = listed_companies(book, holidays, now)
+    problems += book.problems + disagreements(typed, listed)
+    if args.live:
+        problems += not_listed(book, typed, now)
+        companies += [c for c in listed if c.symbol not in typed and not excluded(c)]
+    return Inputs(companies, typed, holidays, book, problems)
+
+
+def take_scan(feed: Feed, inputs: Inputs, now: datetime) -> Scan:
+    matches, problems = scan(feed, inputs.companies, inputs.holidays, now)
+    return Scan(
+        now,
+        feed,
+        matches,
+        inputs.problems + problems,
+        market_open(feed, inputs.companies, inputs.holidays, now),
+        holiday_warning(inputs.holidays, now),
+    )
+
+
+def run_once(args: argparse.Namespace) -> None:
+    now = scan_time(args)
+    feed = make_feed(args, now)  # first, so nothing is fetched without a usable feed
+    result = take_scan(feed, read_inputs(args, now), now)
 
     sample = feed.label == "SAMPLE DATA"
-    market = "open" if _market_open(feed, companies, holidays, now) else "closed"
-    _print(f"{ipo_breakout.NAME} scan at {_when(now)} IST | Market {market} | {feed.label}")
+    market = "open" if result.market_open else "closed"
+    _print(f"{ipo_breakout.NAME} scan at {when(now)} IST | Market {market} | {feed.label}")
     if sample:
         _print("SAMPLE DATA - NOT LIVE SIGNALS")
     if args.as_of:
         _print("REPLAY")
-    if now.year not in {d.year for d in holidays}:
-        _print(
-            f"WARNING: nse_holidays.csv has no dates for {now.year}. Trading days may be "
-            "counted wrongly. Add NSE's official list."
-        )
+    if result.warning:
+        _print(result.warning)
 
-    if not matches:
+    if not result.matches:
         _print()
         _print("No matching companies.")
     state = None
-    for match in matches:
+    for match in result.matches:
         if match.state is not state:
             state = match.state
             _print()
             _print(f"== {state.value} ==")
         _print()
-        for line in _match_lines(match, sample):
+        for line in match_lines(match, sample):
             _print(line)
 
-    if problems:
+    if result.problems:
         _print()
         _print("Data problems")
-        for problem in problems:
+        for problem in result.problems:
             _print(f"  - {problem}")
+
+
+def run_web(args: argparse.Namespace) -> int:
+    """Serve the page on this computer only, scanning in the background."""
+
+    def market_clock() -> datetime:
+        return SAMPLE_NOW if args.sample else datetime.now(IST)
+
+    def scan_now(inputs: Inputs) -> Scan:
+        now = scan_time(args)
+        return take_scan(make_feed(args, now), inputs, now)  # anew, to pick up a new token
+
+    # Known before the first scan, and without a token.
+    source = (
+        IndmoneyFeed.label if args.live
+        else CsvFeed(SAMPLE_DIR if args.sample else args.data_dir).label
+    )
+    monitor = web.Monitor(
+        lambda: read_inputs(args, scan_time(args)),
+        scan_now,
+        source,
+        args.watch or WEB_SECONDS,
+        load_holidays(HOLIDAYS_FILE)[0],
+        market_clock,
+        lambda: datetime.now(IST),
+    )
+    try:
+        server = web.make_server(args.web, monitor)
+    except OSError:
+        other = args.web + 1 if args.web < 65535 else args.web - 1
+        _print(
+            f"Cannot start the page: port {args.web} is already in use. Is it already running? "
+            f"Try --web {other}."
+        )
+        return 1
+    try:
+        threading.Thread(target=monitor.run_forever, daemon=True).start()
+        _print(f"IPO scanner page: http://127.0.0.1:{args.web}/")
+        _print("Press Ctrl+C to stop.")
+        sys.stdout.flush()
+        server.serve_forever()
+    except KeyboardInterrupt:
+        _print("Stopped.")
+    finally:
+        server.server_close()
+    return 0
 
 
 def _as_of(text: str) -> datetime:
@@ -231,16 +199,33 @@ def _seconds(text: str) -> int:
     return int(text)
 
 
+def _port(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= 65535:
+        raise argparse.ArgumentTypeError("expected a whole port number, 1 to 65535")
+    return int(text)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m scanner", description="IPO Breakout scanner")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--sample", action="store_true", help="run on the invented demo data")
     source.add_argument("--data-dir", default="data", help="folder with the CSV files")
+    parser.add_argument(
+        "--live", action="store_true", help="get the candles from INDmoney, not from CSV files"
+    )
     parser.add_argument("--watch", type=_seconds, metavar="SECONDS", help="scan repeatedly")
     parser.add_argument("--as-of", type=_as_of, metavar='"YYYY-MM-DD HH:MM"', help="replay (IST)")
+    parser.add_argument(
+        "--web", type=_port, nargs="?", const=WEB_PORT, metavar="PORT",
+        help=f"show a page on this computer (default port {WEB_PORT})",
+    )
     args = parser.parse_args(argv)
+    if args.web and args.as_of:
+        parser.error("--web cannot be combined with --as-of")
     if args.watch and (args.sample or args.as_of):
         parser.error("--watch cannot be combined with --sample or --as-of")
+    if args.live and args.sample:
+        parser.error("--live cannot be combined with --sample")
     if args.sample and args.as_of:
         parser.error("--sample has a fixed time and cannot be combined with --as-of")
     return args
@@ -248,13 +233,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.web:
+        return run_web(args)
     if args.watch is None:
-        run_once(args)
+        try:
+            run_once(args)
+        except FeedDown as error:
+            _print(f"NOT SCANNED: {error}")
+            return 1
         return 0
     try:
         while True:
             try:
                 run_once(args)
+            except FeedDown as error:
+                _print(f"NOT SCANNED at {when(datetime.now(IST))} IST: {error}")
             except Exception as error:
                 _print(f"Scan failed: {type(error).__name__}: {error}")
             _print()

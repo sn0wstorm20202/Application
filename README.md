@@ -1,6 +1,6 @@
 # IPO Breakout scanner (prototype)
 
-Reads market data from CSV files and prints only the companies that match the IPO Breakout
+Reads market data from INDmoney or from CSV files and prints only the companies that match the IPO Breakout
 strategy, each labelled by state. It places no orders and is not investment advice.
 
 | State | Meaning |
@@ -27,13 +27,61 @@ py -3.12 -m venv .venv
 
 ```
 .venv\Scripts\python.exe -m scanner --sample
+.venv\Scripts\python.exe -m scanner --live [--watch SECONDS] [--as-of "YYYY-MM-DD HH:MM"]
 .venv\Scripts\python.exe -m scanner [--data-dir data] [--watch SECONDS] [--as-of "YYYY-MM-DD HH:MM"]
+.venv\Scripts\python.exe -m scanner --live --web [PORT]
+.venv\Scripts\python.exe -m scanner --sample --web [PORT]
 ```
 
 - `--sample` scans `sample_data` as of 07 Aug 2025 11:00. **All sample companies and prices
   are made up.**
+- `--live` gets the candles from INDmoney. Without it they come from CSV files.
 - `--watch` re-reads the data every N seconds until Ctrl+C.
 - `--as-of` replays the scan at a past time (IST).
+- `--web` shows the signals and the IPO list on a page at http://127.0.0.1:8765/ (or the port given),
+  which only this computer can open. It scans every 60 seconds, or every `--watch` seconds. Stop it
+  with Ctrl+C. It cannot be combined with `--as-of`.
+
+## Live data from INDmoney
+
+1. Log in at https://www.indstocks.com/app/api-trading/access-tokens and generate an access token.
+2. Copy `.env.example` to `.env` and put the token after `INDSTOCKS_TOKEN=`. Git ignores `.env`.
+   The token can also be used for trading, so never share or commit it.
+3. Run `.venv\Scripts\python.exe -m scanner --live --watch 60`, or `--live --web` for the page.
+
+New mainboard listings come from the IPO list by themselves (see "IPO data"), with their listing
+date and final QIB figure. `data/companies.csv` (format below) is optional. A row in it wins over
+the IPO list, and a disagreement between the two is listed under "Data problems". The first live
+run takes up to about a minute longer, while the IPO list is collected.
+
+- **The token ends at 07:00 IST every day.** Put a new one in `.env`; a running `--watch` picks
+  it up. If the token is refused or the internet is down, the app prints `NOT SCANNED`.
+- The scanner only downloads the instrument list, candles, quotes (for the market cap) and the IPO
+  data below. It contains no order call, and needs no static IP.
+- Keep Windows' "Set time automatically" on. With a clock over 10 seconds fast or a
+  minute slow the app says `NOT SCANNED`, because signals would be false or late.
+- With `--live --web`, scans outside 09:00 to 16:00 run every 15 minutes, to save requests.
+- It looks at the market as it was 20 seconds ago, so that a finished candle is final.
+- Today's daily candle is used from 15:45, once the official close is known.
+- Only NSE mainboard shares are looked up (series EQ, BE, BZ).
+
+## IPO data
+
+Two public sources, neither of which needs the token:
+
+- INDmoney's IPO pages (indmoney.com/ipo): dates, price, size, subscription, financials and the
+  prospectus link.
+- NSE's list of shares (nsearchives.nseindia.com): the symbol and listing date of a new mainboard
+  share, matched by ISIN.
+
+`--live` reads them at most every 15 minutes (NSE's list every 4 hours, or 30
+minutes while a new listing is awaited) and saves them in
+`data/ipos.json` and `data/nse_equity_list.csv`. `--as-of`, and `--web` without `--live`, use only
+what is saved. INDmoney may change the layout of its pages without notice; this is then reported
+under "Data problems" and the saved list is used.
+
+What cannot be had: a market cap before listing, the anchor book as figures (there is only a link to
+NSE's document), and IPOs that closed more than about 4 weeks before the first run.
 
 ## CSV formats
 
@@ -84,10 +132,9 @@ so check it against NSE's official list. A scan in a year with no dates prints a
 `replay-pack.zip` in the folder that holds this project (or its path in `REPLAY_PACK`) and is
 skipped without it. Run it after any change to the rules.
 
-## Plugging in Dhan
+## Another data source
 
-Write a class with `label`, `problems` and `get_candles(company, timeframe)` (see `CsvFeed`
-in `scanner/feed.py`) and return it from `make_feed` in `scanner/__main__.py`. Add Dhan's
-instrument ID to `companies.csv` and `Company` if its API needs one. Check that its candle
-times are start times in IST, that its 1-hour candles start at 09:15, and that today's candles
-are included during market hours. Keep keys in `.env`, never in the repository.
+Write a class with `label`, `problems` and `get_candles(company, timeframe)` (see
+`scanner/feed.py` and `scanner/indmoney.py`) and return it from `make_feed` in
+`scanner/__main__.py`. Candle times must be start times in IST, 1-hour candles must start at
+09:15, and today's candles must be included during market hours.

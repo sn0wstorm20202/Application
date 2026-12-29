@@ -1,0 +1,377 @@
+"""Live candles from the INDmoney (INDstocks) API. Read-only: no order call exists here.
+
+API documentation: https://api-docs.indstocks.com/
+"""
+
+from __future__ import annotations
+
+import csv
+import http.client
+import io
+import json
+import os
+import re
+import time as clock
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from datetime import datetime, time, timedelta
+from email.utils import parsedate_to_datetime
+from decimal import Decimal
+from pathlib import Path
+
+from scanner.feed import FeedDown, make_candle
+from scanner.market import (
+    IST,
+    SESSION_CLOSE,
+    SESSION_OPEN,
+    Candle,
+    Company,
+    Timeframe,
+    candle_end,
+    session_close,
+    session_open,
+)
+
+BASE_URL = "https://api.indstocks.com"
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+TOKEN_NAME = "INDSTOCKS_TOKEN"
+TOKEN_PAGE = "https://www.indstocks.com/app/api-trading/access-tokens"
+
+INTERVALS = {Timeframe.M15: "15minute", Timeframe.H1: "60minute", Timeframe.D1: "1day"}
+# One day under the API's limits: a window that is too wide is cut short without an error.
+WINDOWS = {
+    Timeframe.M15: timedelta(days=6),
+    Timeframe.H1: timedelta(days=14),
+    Timeframe.D1: timedelta(days=364),
+}
+SLOTS = {Timeframe.M15: timedelta(minutes=15), Timeframe.H1: timedelta(hours=1)}
+CHART_NAMES = {Timeframe.M15: "15-minute", Timeframe.H1: "1-hour", Timeframe.D1: "daily"}
+
+SECONDS_BETWEEN_CALLS = 0.25  # the API allows 5 a second
+TIMEOUT_SECONDS = 15
+ATTEMPTS = 3
+
+CLOCK_FAST_LIMIT = 10  # seconds; a faster clock would make unfinished candles look finished
+CLOCK_SLOW_LIMIT = 60  # seconds; with a slower clock signals would come late
+SETTLE = timedelta(seconds=20)  # a live scan looks this far back, so finished candles are final
+DAILY_FINAL = time(15, 45)  # NSE's official close can come after 15:30
+EARLIER_DAYS = timedelta(days=10)  # daily candles before the listing date reveal a wrong date
+FOLLOWED_FOR = timedelta(days=30)  # calendar days; the strategy needs only 9 trading days
+
+INSTRUMENTS_FILE = "indmoney_instruments.csv"
+INSTRUMENTS_MAX_AGE = timedelta(hours=2)
+INSTRUMENTS_RETRY_AGE = timedelta(minutes=10)  # when a symbol is not in the saved list
+SERIES = ("EQ", "BE", "BZ")  # NSE mainboard shares, best first
+QUOTES_PER_CALL = 1000
+
+Fetch = Callable[[str, str], tuple[int, bytes]]
+
+
+def read_token(path: Path = ENV_FILE) -> str:
+    """The access token from .env, else from the environment. Never print it."""
+    token = ""
+    try:
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == TOKEN_NAME:
+                token = value.strip().strip("\"'")
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError):
+        raise FeedDown(f"{path} cannot be read. Save it as a plain UTF-8 text file.") from None
+    token = token or os.environ.get(TOKEN_NAME, "").strip()
+    if not token:
+        raise FeedDown(
+            f"no access token. Create one at {TOKEN_PAGE} and save it in {path} "
+            f"as {TOKEN_NAME}=your-token"
+        )
+    if not re.fullmatch(r"[\x21-\x7e]+", token):
+        raise FeedDown(f"the access token in {path} has a space or an invalid character in it.")
+    return token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirect could carry the token to another site
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _check_clock(asked_at: float, server_date: str | None) -> None:
+    """Raises FeedDown if this computer's clock is clearly wrong by the server's."""
+    try:
+        answered_at = parsedate_to_datetime(server_date).timestamp()
+    except (TypeError, ValueError):
+        return  # no usable date in the answer
+    ahead, behind = asked_at - answered_at, answered_at - clock.time()
+    if ahead > CLOCK_FAST_LIMIT:
+        raise FeedDown(
+            f"this computer's clock is {ahead:.0f} seconds fast, so unfinished candles would look "
+            "finished. Turn on 'Set time automatically' in Windows and sync the time."
+        )
+    if behind > CLOCK_SLOW_LIMIT:
+        raise FeedDown(
+            f"this computer's clock is {behind:.0f} seconds slow, so signals would come late. "
+            "Turn on 'Set time automatically' in Windows and sync the time."
+        )
+
+
+def http_get(url: str, token: str | None = None) -> tuple[int, bytes]:
+    """(status, body). Raises OSError or HTTPException if there is no usable answer."""
+    headers = {"User-Agent": "candle-scanner/1.0"}
+    if token:
+        headers["Authorization"] = token
+    request = urllib.request.Request(url, headers=headers)
+    asked_at = clock.time()
+    try:
+        with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            if token:
+                _check_clock(asked_at, response.headers.get("Date"))
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.read()
+
+
+def _reason(body: bytes, token: str) -> str:
+    """The server's own explanation, short and without the token."""
+    try:
+        answer = json.loads(body)
+        found = [answer.get(key) for key in ("debug_info", "message", "error")]
+        text = next(str(value) for value in found if value)
+    except (ValueError, AttributeError, StopIteration):
+        text = "no reason given"
+    return " ".join(text.replace(token, "[token]").split())[:200]
+
+
+def _epoch_ms(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+class IndmoneyFeed:
+    """Candles for one scan. `now` is the scan time, `wall` the real time."""
+
+    label = "INDMONEY DATA"
+
+    def __init__(
+        self,
+        data_dir: Path | str,
+        now: datetime,
+        wall: datetime | None = None,
+        fetch: Fetch = http_get,
+        token: str | None = None,
+    ) -> None:
+        self.problems: list[str] = []
+        self._now = now
+        self._wall = wall or datetime.now(IST)
+        self._fetch = fetch
+        self._token = token or read_token()
+        self._instruments_path = Path(data_dir) / INSTRUMENTS_FILE
+        self._instruments: dict[str, dict[str, str]] | None = None
+        self._last_call = 0.0
+        self._charts: dict[tuple[str, Timeframe], list[Candle]] = {}
+
+    # Requests
+
+    def _get(self, path: str, **query: object) -> bytes:
+        """The body of a successful answer. Raises FeedDown, or ValueError for this request only."""
+        url = f"{BASE_URL}{path}?{urllib.parse.urlencode(query)}"
+        for attempt in range(ATTEMPTS):
+            wait = SECONDS_BETWEEN_CALLS if attempt == 0 else 2.0**attempt
+            clock.sleep(max(0.0, self._last_call + wait - clock.monotonic()))
+            self._last_call = clock.monotonic()
+            try:
+                status, body = self._fetch(url, self._token)
+            except (OSError, http.client.HTTPException) as error:
+                status, body = 0, b""
+                failure = type(getattr(error, "reason", None) or error).__name__
+            if status == 200:
+                return body
+            if status and status != 429 and status < 500:
+                break
+        if status == 0:
+            raise FeedDown(f"INDmoney cannot be reached ({failure}). Check the internet connection.")
+        reason = _reason(body, self._token)
+        if status in (401, 403) or "access_token" in reason:
+            raise FeedDown(
+                f"INDmoney refused the access token (HTTP {status}: {reason}). A token ends at "
+                f"07:00 IST each day. Create a new one at {TOKEN_PAGE} and put it in {ENV_FILE}"
+            )
+        if status == 429:
+            raise FeedDown(f"INDmoney's request limit was reached ({reason}). Scan less often.")
+        raise ValueError(f"INDmoney answered HTTP {status}: {reason}")
+
+    # Instrument list
+
+    def _load_instruments(self, max_age: timedelta) -> None:
+        path = self._instruments_path
+        try:
+            age = clock.time() - path.stat().st_mtime
+            fresh = -1 < age < max_age.total_seconds()  # a new file can seem to be from the future
+        except OSError:
+            fresh = False
+        if fresh:
+            text = path.read_text(encoding="utf-8")
+        else:
+            text = self._get("/market/instruments", source="equity").decode("utf-8-sig", "replace")
+        rows = csv.DictReader(io.StringIO(text, newline=""))
+        needed = {"EXCH", "SECURITY_ID", "TRADING_SYMBOL", "SERIES"}
+        if not needed <= set(rows.fieldnames or ()):
+            path.unlink(missing_ok=True)
+            raise FeedDown("INDmoney's instrument list does not have the expected columns.")
+
+        self._instruments = {}
+        for row in rows:
+            if row["EXCH"] != "NSE":
+                continue
+            series = (row["SERIES"] or "").strip()
+            symbol = (row["TRADING_SYMBOL"] or "").strip().upper().removesuffix(f"-{series}")
+            self._instruments.setdefault(symbol, {})[series] = (row["SECURITY_ID"] or "").strip()
+        if not fresh:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_suffix(".part")
+            part.write_text(text, encoding="utf-8", newline="")
+            part.replace(path)
+
+    def _scrip_code(self, symbol: str) -> str:
+        """Raises ValueError if the symbol is not a mainboard share on NSE."""
+        if self._instruments is None:
+            self._load_instruments(INSTRUMENTS_MAX_AGE)
+        if symbol not in self._instruments:
+            self._load_instruments(INSTRUMENTS_RETRY_AGE)  # it may have been added since
+        by_series = self._instruments.get(symbol, {})
+        for series in SERIES:
+            if by_series.get(series):
+                return f"NSE_{by_series[series]}"
+        if by_series:
+            raise ValueError(
+                f"INDmoney lists it only in NSE series {', '.join(sorted(by_series))}, "
+                f"not as a mainboard share ({', '.join(SERIES)})"
+            )
+        raise ValueError("not in INDmoney's NSE list. Check the symbol in companies.csv")
+
+    # Quotes
+
+    def market_caps(self, symbols: list[str]) -> dict[str, Decimal]:
+        """Market capitalisation in rupees by NSE symbol, where INDmoney has a figure."""
+        codes: dict[str, str] = {}
+        for symbol in symbols:
+            try:
+                codes[self._scrip_code(symbol)] = symbol
+            except ValueError:
+                continue
+            if len(codes) == QUOTES_PER_CALL:
+                break
+        if not codes:
+            return {}
+        body = self._get("/market/quotes/full", **{"scrip-codes": ",".join(codes)})
+        try:
+            answer = json.loads(body, parse_float=Decimal)
+            if answer.get("status") != "success":
+                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
+            caps = {}
+            for code, symbol in codes.items():
+                value = (answer["data"].get(code) or {}).get("market_cap")
+                if value is None:
+                    continue
+                if type(value) not in (int, Decimal) or value < 0:
+                    raise TypeError
+                if value:
+                    caps[symbol] = Decimal(value)
+            return caps
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
+            raise ValueError("INDmoney's answer was not in the documented format") from None
+
+    # Candles
+
+    def get_candles(self, company: Company, tf: Timeframe) -> list[Candle]:
+        key = (company.symbol, tf)
+        if key not in self._charts:
+            self._charts[key] = []  # after a failure, do not ask again in this scan
+            self._charts[key] = self._chart(company, tf)
+        return self._charts[key]
+
+    def _chart(self, company: Company, tf: Timeframe) -> list[Candle]:
+        listing = company.listing_date
+        if listing is None or company.board is None or company.qib is None:
+            return []  # the strategy reports what is missing
+        if self._now.date() - listing > FOLLOWED_FOR:
+            return []
+        if listing > self._now.date():
+            return []
+
+        code = self._scrip_code(company.symbol)
+        first_day = listing - EARLIER_DAYS if tf is Timeframe.D1 else listing
+        rows: list[dict] = []
+        start = datetime.combine(first_day, time(0), IST)
+        while start <= self._now:
+            end = min(start + WINDOWS[tf], self._now + timedelta(seconds=1))
+            rows += self._window(code, tf, start, end)
+            start = start + WINDOWS[tf]
+
+        candles = self._candles(company.symbol, tf, rows)
+        due = session_close(listing) + timedelta(minutes=15)
+        if not candles and self._now >= due:
+            self.problems.append(
+                f"{company.symbol}: INDmoney returned no {CHART_NAMES[tf]} candles, "
+                "so a breakout on that chart cannot be seen."
+            )
+        return candles
+
+    def _window(self, code: str, tf: Timeframe, start: datetime, end: datetime) -> list[dict]:
+        body = self._get(
+            f"/market/historical/{INTERVALS[tf]}",
+            **{"scrip-codes": code, "start_time": _epoch_ms(start), "end_time": _epoch_ms(end)},
+        )
+        try:
+            answer = json.loads(body, parse_float=str)  # exact prices, no binary rounding
+            if answer.get("success") is not True:
+                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
+            if code not in answer["data"]:
+                raise ValueError(f"INDmoney has no {CHART_NAMES[tf]} data for {code}")
+            return answer["data"][code]["candles"] or []
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
+            raise ValueError("INDmoney's answer was not in the documented format") from None
+
+    def _candles(self, symbol: str, tf: Timeframe, rows: list[dict]) -> list[Candle]:
+        candles: dict[datetime, Candle] = {}
+        bad: list[str] = []
+        for row in rows:
+            try:
+                start = datetime.fromtimestamp(int(row["ts"]), IST)
+                if tf is Timeframe.D1:
+                    start = session_open(start.date())
+                elif not SESSION_OPEN <= start.time() < SESSION_CLOSE:
+                    continue  # pre-open or after-close trades
+                else:
+                    # A day's first candle carries the time of its first trade (09:38 after
+                    # a listing auction), but still ends with its normal slot.
+                    start -= (start - session_open(start.date())) % SLOTS[tf]
+                if not float(row["v"]):
+                    continue  # nothing traded, so its prices are not real
+                # While a candle forms its values can briefly disagree. Only its open is used.
+                names = "oooo" if candle_end(start, tf) > self._now else "ohlc"
+                candle = make_candle(start, tf, *(str(row[name]) for name in names))
+                if start in candles:
+                    raise ValueError(f"two candles for {start:%d %b %Y %H:%M}")
+            except (KeyError, TypeError, OverflowError, OSError):
+                bad.append("a value is missing or invalid")
+            except ValueError as error:
+                bad.append(str(error))
+            else:
+                candles[start] = candle
+        if bad:
+            self.problems.append(
+                f"{symbol}: {len(bad)} {CHART_NAMES[tf]} candle(s) from INDmoney "
+                f"could not be used, first: {bad[0]}."
+            )
+        if tf is Timeframe.D1 and self._wall < datetime.combine(
+            self._wall.date(), DAILY_FINAL, IST
+        ):
+            today = session_open(self._wall.date())
+            if today in candles and self._wall >= session_close(self._wall.date()):
+                del candles[today]  # its close may still change
+        return [candles[start] for start in sorted(candles)]

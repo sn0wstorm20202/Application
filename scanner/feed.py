@@ -13,7 +13,15 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
-from scanner.market import IST, SESSION_OPEN, Candle, Company, Timeframe, candle_end, session_open
+from scanner.market import (
+    IST,
+    Candle,
+    Company,
+    Timeframe,
+    candle_end,
+    session_open,
+    session_starts,
+)
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
 
@@ -21,7 +29,6 @@ SYMBOL_PATTERN = re.compile(r"[A-Z0-9&_-]{1,20}")
 BOARDS = ("mainboard", "sme")
 CANDLE_COLUMNS = ("start", "open", "high", "low", "close")
 COMPANY_COLUMNS = ("symbol", "name", "listing_date", "board", "qib_subscription")
-LAST_15M_SLOT = 24  # 15:15, counted in 15-minute steps from 09:15
 
 
 def _read_rows(
@@ -63,9 +70,7 @@ def _parse_start(text: str, tf: Timeframe) -> datetime:
     if tf is Timeframe.D1:
         return session_open(_parse_date(text))
     start = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=IST)
-    minutes = (start.hour - SESSION_OPEN.hour) * 60 + start.minute - SESSION_OPEN.minute
-    step = 15 if tf is Timeframe.M15 else 60
-    if minutes % step or not 0 <= minutes <= LAST_15M_SLOT * 15:
+    if start not in session_starts(start.date(), tf):
         raise ValueError("off the session grid")
     return start
 
@@ -84,8 +89,13 @@ def _parse_candle(row: dict[str, str], tf: Timeframe) -> Candle:
     except ValueError:
         expected = "YYYY-MM-DD" if tf is Timeframe.D1 else "a session time as YYYY-MM-DD HH:MM"
         raise ValueError(f"bad start '{row['start']}', expected {expected}") from None
+    return make_candle(start, tf, *(row[name] for name in ("open", "high", "low", "close")))
+
+
+def make_candle(start: datetime, tf: Timeframe, *prices: str) -> Candle:
+    """Open, high, low and close as text. Raises ValueError with a plain reason."""
     try:
-        o, h, low, c = (_parse_price(row[name]) for name in ("open", "high", "low", "close"))
+        o, h, low, c = (_parse_price(price) for price in prices)
     except (ValueError, InvalidOperation):
         raise ValueError("prices must be positive numbers") from None
     if h < low:
@@ -93,6 +103,10 @@ def _parse_candle(row: dict[str, str], tf: Timeframe) -> Candle:
     if not (low <= o <= h and low <= c <= h):
         raise ValueError("open or close is outside high-low")
     return Candle(start, candle_end(start, tf), o, h, low, c, complete=True)
+
+
+class FeedDown(Exception):
+    """The data source cannot be used at all, so nothing was scanned."""
 
 
 class CsvFeed:

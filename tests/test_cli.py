@@ -228,3 +228,68 @@ def test_skipped_and_unknown_entries_are_printed_with_the_reason(tmp_path, capsy
     assert "1,050" not in out
     assert "High Co (HIGH) - Skipped, do not buy" in out
     assert "the next open, 1,120.10, was 12.01% above the listing-day high" in out
+
+
+@pytest.mark.parametrize("argv, port, watch", [
+    (["--web"], 8765, None), (["--web", "8800"], 8800, None),
+    (["--web", "--watch", "30"], 8765, 30), (["--sample", "--web"], 8765, None),
+])
+def test_web_arguments(argv, port, watch):
+    args = cli.parse_args(argv)
+    assert (args.web, args.watch) == (port, watch)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--web", "--as-of", "2025-08-05 10:00"], ["--web", "0"], ["--web", "65536"], ["--web", "x"],
+])
+def test_bad_web_arguments(argv, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == 2
+
+
+def test_web_port_in_use(monkeypatch, capsys):
+    def taken(port, monitor):
+        raise OSError
+
+    monkeypatch.setattr(cli.web, "make_server", taken)
+    assert cli.main(["--sample", "--web"]) == 1
+    assert capsys.readouterr().out == (
+        "Cannot start the page: port 8765 is already in use. Is it already running? "
+        "Try --web 8766.\n")
+
+
+def listed_today():
+    from datetime import datetime
+    from decimal import Decimal
+
+    from scanner.ipos import Ipo, IpoBook
+    from scanner.market import IST
+
+    found = Ipo("new-ipo", "New Ltd", "mainboard", "closed", qib=Decimal("80"), final=True,
+                nse_symbol="NEWCO", nse_listing_date=datetime.now(IST).date())
+    return IpoBook([found], None, False, [])
+
+
+def test_live_scans_a_company_known_only_from_the_ipo_list(tmp_path, monkeypatch, capsys):
+    scanned = []
+
+    class Feed:
+        label = "INDMONEY DATA"
+        problems: list = []
+
+        def get_candles(self, who, tf):
+            scanned.append(who.symbol)
+            return []
+
+    monkeypatch.setattr(cli, "make_feed", lambda args, now: Feed())
+    monkeypatch.setattr(cli.ipos, "refresh", lambda data_dir, now: listed_today())
+    assert cli.main(["--live", "--data-dir", str(tmp_path)]) == 0
+    assert "NEWCO" in scanned
+    assert "companies.csv not found" not in capsys.readouterr().out
+
+    def no_fetch(data_dir, now):
+        raise AssertionError("--as-of must not fetch")
+
+    monkeypatch.setattr(cli.ipos, "refresh", no_fetch)
+    assert cli.main(["--live", "--data-dir", str(tmp_path), "--as-of", "2025-08-05 10:00"]) == 0
