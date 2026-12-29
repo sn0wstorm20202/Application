@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -14,8 +15,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from scanner import ipos, report
+from scanner.backtest import Backtester
 from scanner.feed import FeedDown
-from scanner.indmoney import IndmoneyFeed
+from scanner.indmoney import LIMITER, IndmoneyFeed
 from scanner.ipos import Ipo
 from scanner.market import State, TradingCalendar, session_close, session_open
 from scanner.report import Inputs, Scan, money
@@ -210,7 +212,9 @@ class Monitor:
         holidays: set[date],
         market_clock: Callable[[], datetime],
         clock: Callable[[], datetime],
+        backtester: Backtester | None = None,
     ) -> None:
+        self._backtester = backtester or Backtester(None, clock)
         self._read_inputs = read_inputs
         self._take_scan = take_scan
         self._source = source
@@ -229,8 +233,9 @@ class Monitor:
         inputs, last_ok = self._last.inputs, self._last.last_ok
         try:
             inputs = self._read_inputs()  # first, so the IPO list updates without a token
-            scan = self._take_scan(inputs)
-            caps, cap_problem = self._market_caps(inputs, scan)
+            with LIMITER.live_scan():  # a backtest waits meanwhile
+                scan = self._take_scan(inputs)
+                caps, cap_problem = self._market_caps(inputs, scan)
             now = self._clock()
             self._last = _Round("ok", "", inputs, scan, caps, cap_problem, now, now)
         except FeedDown as error:
@@ -277,6 +282,13 @@ class Monitor:
         start, wait = self._clock(), timedelta(seconds=self._wait)
         while timedelta(0) <= self._clock() - start < wait:
             time.sleep(min(5, self._wait))
+
+    def start_backtest(self, number: int) -> str:
+        """"" if started, else the reason."""
+        return self._backtester.start(number, self._last.inputs)
+
+    def backtest_csv(self, number: int) -> tuple[str, str] | None:
+        return self._backtester.csv(number)
 
     def state(self) -> dict:
         """From memory only: no file, no request, no waiting for a scan."""
@@ -328,6 +340,7 @@ class Monitor:
                 _ipo(ipo, last, market_now, sample)
                 for ipo in _ordered(inputs.book.ipos, market_now.date())
             ] if inputs else [],
+            "backtests": self._backtester.state(inputs is not None),
         }
 
     def _is_open(self, now: datetime, last: _Round) -> bool:
@@ -369,18 +382,31 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         super().end_headers()
 
-    def do_GET(self) -> None:
+    def _host_ok(self) -> bool:
+        """False for another name that leads here, as a web site could arrange."""
         port = self.server.server_address[1]
         allowed = (f"127.0.0.1:{port}", f"localhost:{port}")
         if port == 80:  # browsers leave it out
             allowed += ("127.0.0.1", "localhost")
         hosts = self.headers.get_all("Host") or []
-        if len(hosts) != 1 or hosts[0].strip().lower() not in allowed:
+        return len(hosts) == 1 and hosts[0].strip().lower() in allowed
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
             self.send_error(403)
             return
         path = self.path.partition("?")[0]
+        download = None
         try:
-            if path == "/api/state":
+            found = re.fullmatch(r"/api/backtest/([0-9]{1,4})\.csv", path)
+            if found:
+                made = self.server.monitor.backtest_csv(int(found[1]))
+                if made is None:
+                    self.send_error(404)
+                    return
+                download, body = made[0], made[1].encode("utf-8")
+                kind = "text/csv; charset=utf-8"
+            elif path == "/api/state":
                 body = json.dumps(self.server.monitor.state()).encode()
                 kind = "application/json; charset=utf-8"
             elif path in PAGES:
@@ -392,9 +418,44 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send_error(500)
             return
-        self.send_response(200)
+        self._send(200, kind, body, download)
+
+    def do_POST(self) -> None:
+        """Only starts a backtest, and only for this program's own page."""
+        if not self._host_ok():
+            self.send_error(403)
+            return
+        found = re.fullmatch(r"/api/backtest/([0-9]{1,4})", self.path)
+        if not found:
+            self.send_error(501)
+            return
+        number = int(found[1])
+        if not 1 <= number <= len(report.STRATEGIES):
+            self.send_error(404)
+            return
+        # A browser names the page that sends a POST, and another site cannot add X-Scanner.
+        own = "http://" + self.headers["Host"].strip()
+        if self.headers.get_all("Origin") != [own] or self.headers.get("X-Scanner") != "run":
+            self.send_error(403)
+            return
+        lengths = self.headers.get_all("Content-Length") or []
+        if "Transfer-Encoding" in self.headers or any(value.strip() != "0" for value in lengths):
+            self.send_error(400)
+            return
+        try:
+            reason = self.server.monitor.start_backtest(number)
+        except Exception:
+            self.send_error(500)
+            return
+        body = json.dumps({"message": reason}).encode()
+        self._send(409 if reason else 202, "application/json; charset=utf-8", body)
+
+    def _send(self, status: int, kind: str, body: bytes, download: str | None = None) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         self.end_headers()
         self.wfile.write(body)
 

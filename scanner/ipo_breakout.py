@@ -16,6 +16,7 @@ from scanner.market import (
     Candle,
     CandleSet,
     Company,
+    ExitPlan,
     Match,
     State,
     Timeframe,
@@ -43,10 +44,22 @@ RAISED_STOP_PCT = Decimal("1")
 FIRST_TARGET_PCT = Decimal("25")
 SECOND_TARGET_PCT = Decimal("50")
 
-# Exit plans: only printed, the scanner does not follow a trade.
+# Exit plans: printed with a signal, followed only in the backtest.
 SHORT_TRAIL_PCT = Decimal("15")
 SHORT_MAX_TRADING_DAYS = 120
 LONG_TRAIL_PCT = Decimal("25")
+EXIT_PLANS = (
+    ExitPlan(
+        "Shorter hold",
+        ((FIRST_TARGET_PCT, Decimal("0.5")), (SECOND_TARGET_PCT, Decimal("0.5"))),
+        RAISE_TRIGGER_PCT, RAISED_STOP_PCT, SHORT_TRAIL_PCT, SHORT_MAX_TRADING_DAYS,
+    ),
+    ExitPlan(
+        "Longer hold",
+        ((FIRST_TARGET_PCT, Decimal(1) / 3),),
+        RAISE_TRIGGER_PCT, RAISED_STOP_PCT, LONG_TRAIL_PCT, None,
+    ),
+)
 
 LISTING_TRADE_START = time(10, 0)  # normal trading on a listing day, after the auction
 ENTRY_WAIT = timedelta(minutes=15)  # after this, a missing entry candle is reported

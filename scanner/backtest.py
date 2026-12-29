@@ -1,0 +1,660 @@
+"""The backtest of a strategy on INDmoney history, and the background run that makes it.
+
+Entries are the strategy's own find_match, exits follow its EXIT_PLANS. All texts for the page
+are made here.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from types import ModuleType
+
+from scanner import history, ipos, report
+from scanner.feed import FeedDown, load_companies
+from scanner.history import HistoryFeed
+from scanner.ipos import IpoBook
+from scanner.market import (
+    CandleSet,
+    Company,
+    ExitPlan,
+    Match,
+    State,
+    Timeframe,
+    TradingCalendar,
+    build_candle_set,
+    session_close,
+    session_open,
+)
+from scanner.report import Inputs, money, when
+
+HISTORY_FILE = Path(__file__).resolve().parent.parent / "ipo_history.csv"
+FOLDER = "backtest"  # in the data folder
+COSTS_PCT = Decimal("0.5")
+SOLD_OUT = Decimal("0.0001")  # a share this small is what rounding left of a third
+JUMP_DOWN, JUMP_UP = Decimal("0.75"), Decimal("1.35")  # open over the close before it
+FAILURES_IN_A_ROW = 5
+FAILED_SHARE = 10  # per cent of the companies; more failures say nothing about the strategy
+LAKH_PER_TRADE = 100  # percentages added up, divided by this, are lakhs gained on 1 lakh each
+
+
+@dataclass(frozen=True)
+class Exit:
+    reason: str  # "stop", "raised stop", "targets", "15% trail" (the plan's), "time limit", "open"
+    day: date | None  # None while open
+    days: int  # calendar days from the buy day to the exit, or to the last daily candle
+    return_pct: Decimal  # after costs, not rounded
+
+
+@dataclass(frozen=True)
+class Trade:
+    match: Match
+    exits: list[Exit]  # one for each plan
+    note: str = ""
+
+
+def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
+    """Sell what `match` bought by the rules of `plan`, on the daily candles from the buy day."""
+    buy, stop = match.entry_price, match.stop_loss
+    bought_on = match.entry_at.date()
+    left, got, highest = Decimal(1), Decimal(0), Decimal(0)
+    targets = list(plan.targets)
+    raised = False
+    pending = None  # the reason to sell at the next open
+    reason, sold_on, last_close, days = "open", None, buy, 0
+
+    def above(pct: Decimal) -> Decimal:
+        return buy * (100 + pct) / 100
+
+    candles = [c for c in raw[Timeframe.D1] if c.start.date() >= bought_on]
+    for number, candle in enumerate(candles):
+        day = candle.start.date()
+        opened, high, low = candle.open, candle.high, candle.low
+        if day == bought_on:
+            opened = buy
+            if match.entry_at != session_open(day):
+                # What the price did before the buy does not count.
+                for tf in (Timeframe.M15, Timeframe.H1):
+                    after = [
+                        c for c in raw[tf] if c.start.date() == day and c.start >= match.entry_at
+                    ]
+                    if after:
+                        high, low = max(c.high for c in after), min(c.low for c in after)
+                        break
+        last_close, days = candle.close, (day - bought_on).days
+
+        if candle.high != candle.low:  # else locked at the circuit: nothing can be sold
+            sold_as = None
+            if pending:
+                got, sold_as = got + left * opened, pending
+            elif low <= stop:
+                got, sold_as = got + left * min(stop, opened), "raised stop" if raised else "stop"
+            else:
+                for gain, share in list(targets):
+                    goal = above(gain)
+                    if high >= goal:
+                        part = min(share, left)
+                        got, left = got + part * max(opened, goal), left - part
+                        targets.remove((gain, share))
+                if left <= SOLD_OUT:
+                    sold_as = "targets"
+            if sold_as:
+                left, reason, sold_on = Decimal(0), sold_as, day
+                break
+
+        highest = max(highest, high)
+        if not raised and highest >= above(plan.raise_at_pct):
+            raised = True
+            stop = max(stop, above(plan.raised_stop_pct).quantize(Decimal("0.01"), "ROUND_HALF_UP"))
+            if candle.close <= stop:
+                pending = "raised stop"
+        if not pending and candle.close < highest * (100 - plan.trail_pct) / 100:
+            pending = f"{plan.trail_pct}% trail"
+        if not pending and plan.max_days is not None and number >= plan.max_days:
+            pending = "time limit"
+
+    return_pct = (got + left * last_close) / buy * 100 - 100 - COSTS_PCT
+    return Exit(reason, sold_on, days, return_pct)
+
+
+def _jump(match: Match, exits: list[Exit], daily: list) -> str:
+    """A note on the first overnight jump while the trade was held: a split would distort it."""
+    bought_on = match.entry_at.date()
+    until = max(e.day or date.max for e in exits)
+    for before, candle in zip(daily, daily[1:]):
+        day = candle.start.date()
+        if bought_on < day <= until and not (
+            before.close * JUMP_DOWN <= candle.open <= before.close * JUMP_UP
+        ):
+            change = (candle.open / before.close - 1) * 100
+            return f"Price jumped {change:+.0f}% overnight on {day:%d %b %Y}. A split? Check it."
+    return ""
+
+
+def _gaps(match: Match, exits: list[Exit], daily: list, calendar: TradingCalendar,
+          yesterday: date) -> str:
+    """A note on trading days without a daily candle while the trade was held."""
+    until = max(e.day or yesterday for e in exits)
+    dates = {candle.start.date() for candle in daily}
+    day = match.entry_at.date()
+    missing = []
+    while day <= until:
+        if calendar.is_trading_day(day) and day not in dates:
+            missing.append(day)
+        day += timedelta(days=1)
+    if not missing:
+        return ""
+    return (
+        f"{len(missing)} daily candle(s) missing while held, first {missing[0]:%d %b %Y}. "
+        "The exit may be wrong."
+    )
+
+
+def universe(
+    history_file: Path, strategy: ModuleType, book: IpoBook, today: date
+) -> tuple[list[Company], list[str]]:
+    """(companies to test by listing date, problem lines of the history file)."""
+    listed, problems = load_companies(history_file)
+    if not listed:
+        raise FeedDown(f"{history_file.name} gives no company. {' '.join(problems)}".strip())
+    found = {company.symbol: company for company in listed}
+    for ipo in book.ipos:
+        qib = ipos.final_qib(ipo)
+        if (
+            ipo.board == "mainboard" and not ipos.is_trust(ipo) and ipo.nse_symbol
+            and ipo.nse_listing_date and qib
+        ):
+            found.setdefault(
+                ipo.nse_symbol,
+                Company(ipo.nse_symbol, ipo.name, ipo.nse_listing_date, ipo.board, qib),
+            )
+    wanted = [
+        company for company in found.values()
+        if not strategy.is_excluded(company)
+        and (company.listing_date is None or company.listing_date < today)
+    ]
+    wanted.sort(key=lambda c: (c.listing_date or date.max, c.symbol))
+    return wanted, problems
+
+
+def _charts(
+    feed: HistoryFeed, company: Company, calendar: TradingCalendar, shown: int, yesterday: date
+) -> CandleSet:
+    window = calendar.nth_day(company.listing_date, shown)
+    for _ in range(2):
+        rescaled = feed.rescaled
+        raw = {
+            tf: feed.chart(company, tf, yesterday if tf is Timeframe.D1 else window)
+            # The daily chart first, so that after a rescaling the others are fetched anew too.
+            for tf in (Timeframe.D1, Timeframe.M15, Timeframe.H1)
+        }
+        if feed.rescaled == rescaled:
+            break  # else read all three again, so that they are on the same scale
+    return raw
+
+
+def _judge(
+    strategy: ModuleType,
+    company: Company,
+    seen: CandleSet,
+    raw: CandleSet,
+    calendar: TradingCalendar,
+    yesterday: date,
+    notes: list[str],
+) -> tuple[Trade | None, str]:
+    """(trade, why it could not be tested). `seen` gives the entry, `raw` the exits.
+
+    What the strategy finds wrong with the candles is added to `notes`.
+    """
+    listing = company.listing_date
+    if not raw[Timeframe.D1]:
+        return None, "no daily candle"
+    first = min(c.start.date() for chart in raw.values() for c in chart)
+    if first != listing:
+        return None, (
+            f"its first candle is from {first:%d %b %Y}, not from its listing date "
+            f"{listing:%d %b %Y}"
+        )
+    try:
+        last_day = min(calendar.nth_day(listing, strategy.LAST_SHOWN_DAY), yesterday)
+        now = session_close(last_day)
+        match, problems = strategy.find_match(company, build_candle_set(seen, now), calendar, now)
+        if report.unchecked(company.symbol, problems):
+            line = next(line for line in problems if report.unchecked(company.symbol, [line]))
+            return None, line.removeprefix(f"{company.symbol}: ")
+        notes += problems
+        if match is None or match.state not in (State.SIGNAL, State.ENTRY_UNKNOWN):
+            return None, ""
+        if match.state is State.ENTRY_UNKNOWN:
+            return None, f"entry price unknown, no candle for {when(match.entry_expected_at)}"
+        bought_on = match.entry_at.date()
+        if all(c.start.date() != bought_on for c in raw[Timeframe.D1]):
+            return None, f"no daily candle on the buy day, {bought_on:%d %b %Y}"
+        exits = [simulate(plan, match, raw) for plan in strategy.EXIT_PLANS]
+        daily = raw[Timeframe.D1]
+        remarks = (
+            _jump(match, exits, daily), _gaps(match, exits, daily, calendar, yesterday),
+            "The buy may be wrong, see DATA NOTES." if problems else "",
+        )
+        return Trade(match, exits, " ".join(filter(None, remarks))), ""
+    except Exception as error:
+        return None, f"{type(error).__name__}: {error}"
+
+
+# Figures and wording
+
+
+def _percent(value: Decimal | None) -> str | None:
+    return None if value is None else f"{value:+.2f}%"
+
+
+def _mean(values: list) -> Decimal | None:
+    return Decimal(sum(values)) / len(values) if values else None
+
+
+def _win_rate(returns: list[Decimal]) -> str | None:
+    wins = sum(1 for r in returns if r > 0)
+    return f"{Decimal(wins * 100) / len(returns):.1f}%" if returns else None
+
+
+def figures(exits: list[Exit]) -> list[tuple[str, str | None]]:
+    """(label, value) rows for the trades of one plan."""
+    returns = [e.return_pct for e in exits]
+    wins = [r for r in returns if r > 0]
+    losses = [r for r in returns if r <= 0]
+    lost = -sum(losses)
+    days = _mean([e.days for e in exits])
+    return [
+        ("Trades", str(len(exits))),
+        ("Of these still open", str(sum(1 for e in exits if e.reason == "open"))),
+        ("Win rate (return above 0)", _win_rate(returns)),
+        ("Average return", _percent(_mean(returns))),
+        ("Average win", _percent(_mean(wins))),
+        ("Average loss (return 0 or below)", _percent(_mean(losses))),
+        ("Best", _percent(max(returns, default=None))),
+        ("Worst", _percent(min(returns, default=None))),
+        ("Average without the best 3", _percent(_mean(sorted(returns)[:-3]))),
+        ("Gained per 1 lost", f"{sum(wins) / lost:.2f}" if lost else None),
+        ("Average days held", None if days is None else f"{days:.0f}"),
+        ("Total with Rs 1 lakh in each trade",
+         f"{sum(returns) / LAKH_PER_TRADE:+.2f} lakh on {len(exits)} lakh" if exits else None),
+    ]
+
+
+def _table(title: str, headings: list[str], numeric: list[int], rows: list[list]) -> dict:
+    return {"title": title, "headings": headings, "numeric": numeric, "rows": rows}
+
+
+def _split(
+    title: str, first: str, plans: tuple[ExitPlan, ...], groups: list[tuple[str, list[Trade]]]
+) -> dict:
+    """Trades, then average return and win rate of each plan, for each group of trades."""
+    headings = [first, "TRADES"]
+    headings += [f"{plan.name} {what}" for plan in plans for what in ("average", "win rate")]
+    rows = []
+    for name, trades in groups:
+        row = [name, str(len(trades))]
+        for i in range(len(plans)):
+            returns = [trade.exits[i].return_pct for trade in trades]
+            row += [_percent(_mean(returns)), _win_rate(returns)]
+        rows.append(row)
+    return _table(title, headings, list(range(1, len(headings))), rows)
+
+
+def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trade]) -> list[dict]:
+    headings, columns = [""], []
+    for label, group in (
+        ("all charts (as the live scanner)", trades),
+        ("without the 15-minute chart", without),
+    ):
+        for i, plan in enumerate(plans):
+            headings.append(f"{label}\n{plan.name}")
+            columns.append(figures([trade.exits[i] for trade in group]))
+    rows = [[row[0][0], *(value for _, value in row)] for row in zip(*columns)]
+    result = _table("RESULT", headings, list(range(1, len(headings))), rows)
+
+    years = sorted({t.match.entry_at.year for t in trades})
+    by_year = [(str(y), [t for t in trades if t.match.entry_at.year == y]) for y in years]
+    by_chart = [
+        (name, [t for t in trades if t.match.breakouts[0].timeframe is tf])
+        for tf, name in report.CHART_NAMES.items()
+    ]
+
+    headings = ["SYMBOL", "BOUGHT", "PRICE", "FIRST CHART", "STOP"]
+    numeric = [2, 4]
+    for plan in plans:
+        numeric.append(len(headings))
+        headings += [f"{plan.name} RETURN", f"{plan.name} EXIT"]
+    rows = []
+    for trade in trades:
+        match = trade.match
+        row = [
+            match.company.symbol, when(match.entry_at), money(match.entry_price),
+            report.CHART_NAMES[match.breakouts[0].timeframe], money(match.stop_loss),
+        ]
+        for e in trade.exits:
+            row += [_percent(e.return_pct),
+                    "still open" if e.day is None else f"{e.reason}, {e.day:%d %b %Y}"]
+        rows.append([*row, trade.note])
+    return [
+        result,
+        _split("BY BUYING YEAR", "YEAR", plans, by_year),
+        _split("BY FIRST CHART", "FIRST CHART", plans, by_chart),
+        _table(f"TRADES ({len(trades)})", [*headings, "NOTE"], numeric, rows),
+    ]
+
+
+def _labels(trades: list[Trade]) -> list[str]:
+    lines = [
+        f"Returns are after {COSTS_PCT}% costs and before tax.",
+        "Open trades are valued at the last close, not sold.",
+        "Past results do not promise future ones.",
+        f"Small sample: {len(trades)} trades.",
+        "Before about August 2024 only the daily chart exists, so results before and after are "
+        "not alike.",
+        "The rules were chosen on this same data, so expect less from new trades.",
+    ]
+    noted = sum(1 for trade in trades if trade.note)
+    if noted:
+        lines.append(f"Trades whose prices should be checked, see their notes: {noted}.")
+    return lines
+
+
+def _csv_text(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trade]) -> str:
+    """Plain numbers, one row for each trade."""
+    other = {t.match.company.symbol: t.match for t in without}
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    heading = ["symbol", "listing_date", "qib", "first_chart", "breakout_candle_start",
+               "buy_time", "buy_price", "first_stop", "listing_day_high"]
+    for plan in plans:
+        prefix = plan.name.lower().replace(" ", "_")
+        heading += [f"{prefix}_{name}" for name in ("return_pct", "exit", "exit_date", "days")]
+    writer.writerow([*heading, "also_without_15m_chart", "note"])
+    for trade in trades:
+        match = trade.match
+        company = match.company
+        row = [
+            company.symbol, company.listing_date, f"{company.qib:f}",
+            match.breakouts[0].timeframe.value, f"{match.breakouts[0].start:%Y-%m-%d %H:%M}",
+            f"{match.entry_at:%Y-%m-%d %H:%M}", match.entry_price, match.stop_loss,
+            match.listing_day_high,
+        ]
+        for e in trade.exits:
+            row += [f"{e.return_pct:.2f}", e.reason, e.day or "", e.days]
+        same = other.get(company.symbol)
+        if same is None:
+            also = "no"
+        elif same.entry_at == match.entry_at:
+            also = "same buy"
+        else:
+            also = f"{same.entry_at:%Y-%m-%d %H:%M} at {same.entry_price}"
+        writer.writerow([*row, also, trade.note])
+    return out.getvalue()
+
+
+def _slug(strategy: ModuleType) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", strategy.NAME.lower()).strip("-")
+
+
+class Backtester:
+    """Runs one backtest at a time in the background and keeps each strategy's last finished result."""
+
+    def __init__(
+        self,
+        data_dir: Path | None,
+        clock: Callable[[], datetime],
+        history_file: Path = HISTORY_FILE,
+        make_feed: Callable[[Path, datetime], HistoryFeed] = HistoryFeed,
+    ) -> None:
+        self._folder = None if data_dir is None else Path(data_dir) / FOLDER
+        self._clock = clock
+        self._history_file = Path(history_file)
+        self._make_feed = make_feed
+        self._lock = threading.Lock()  # held while a backtest runs
+        self._running: tuple[int, str] | None = None  # (strategy number, progress)
+        self._results: dict[str, dict] = {}  # by slug, each replaced whole
+        self._errors: dict[str, str] = {}
+        self.worker: threading.Thread | None = None
+        if self._folder is not None:
+            for strategy in report.STRATEGIES:
+                if getattr(strategy, "EXIT_PLANS", None):
+                    self._load(_slug(strategy))
+
+    def _load(self, slug: str) -> None:
+        path = self._folder / f"{slug}.json"
+        try:
+            saved = history.load(path)
+            if saved is None and not path.exists():
+                return
+            if not isinstance(saved, dict) or not {"result", "csv", "csv_name"} <= saved.keys():
+                raise ValueError
+        except (OSError, ValueError):
+            self._errors[slug] = f"The saved result in {path.name} cannot be read. Run it again."
+            return
+        self._results[slug] = saved
+
+    def _status(self, number: int, strategy: ModuleType, ready: bool) -> tuple[str, bool]:
+        """(text, whether a run can be started)."""
+        running = self._running
+        if not getattr(strategy, "EXIT_PLANS", None):
+            return "No backtest is defined for this strategy.", False
+        if self._folder is None:
+            return "A backtest needs live INDmoney data. Start the scanner with --live --web.", False
+        if running:
+            return (running[1] if running[0] == number else "Another backtest is running."), False
+        if not ready:
+            return "Wait for the first scan to finish.", False
+        if _slug(strategy) not in self._results:
+            return (
+                "No backtest has been run yet. The first run takes a few minutes, later ones "
+                "fetch only the missing days.", True
+            )
+        return "", True
+
+    def state(self, ready: bool) -> list[dict]:
+        """One entry for each strategy, from memory only."""
+        entries = []
+        for number, strategy in enumerate(report.STRATEGIES, 1):
+            status, can_run = self._status(number, strategy, ready)
+            saved = self._results.get(_slug(strategy))
+            entries.append({
+                "number": number,
+                "status": status,
+                "can_run": can_run,
+                "error": self._errors.get(_slug(strategy)),
+                "result": saved["result"] if saved else None,
+            })
+        return entries
+
+    def csv(self, number: int) -> tuple[str, str] | None:
+        """(file name, text) of the last result."""
+        if not 1 <= number <= len(report.STRATEGIES):
+            return None
+        saved = self._results.get(_slug(report.STRATEGIES[number - 1]))
+        return (saved["csv_name"], saved["csv"]) if saved else None
+
+    def start(self, number: int, inputs: Inputs | None) -> str:
+        """"" if started, else the reason."""
+        strategy = report.STRATEGIES[number - 1]
+        status, can_run = self._status(number, strategy, inputs is not None)
+        if not can_run:
+            return status
+        if not self._lock.acquire(blocking=False):
+            return "Another backtest is running."
+        try:
+            now = self._clock()
+            self._errors.pop(_slug(strategy), None)
+            self._running = (number, f"Running since {now:%H:%M:%S}: starting.")
+            self.worker = threading.Thread(
+                target=self._work, args=(number, strategy, inputs, now), daemon=True
+            )
+            self.worker.start()
+        except BaseException:
+            self._running = None
+            self._lock.release()
+            raise
+        return ""
+
+    def _work(self, number: int, strategy: ModuleType, inputs: Inputs, now: datetime) -> None:
+        slug = _slug(strategy)
+
+        def stopped(message: str) -> None:
+            if not message.endswith((".", "!", "?")):
+                message += "."
+            text = (
+                f"The run of {when(now)} stopped: {message} What was fetched is kept, so a new "
+                "run goes on from there."
+            )
+            if slug in self._results:
+                text += " The result below is from an earlier run."
+            self._errors[slug] = text
+
+        try:
+            saved = self._backtest(number, strategy, inputs, now)
+            self._results[slug] = saved
+            try:
+                history.save(self._folder / f"{slug}.json", saved)
+            except OSError as error:
+                self._errors[slug] = (
+                    f"The result of {when(now)} could not be saved ({type(error).__name__}). "
+                    "It is shown until the app is closed."
+                )
+        except FeedDown as error:
+            stopped(str(error))
+        except Exception as error:
+            stopped(f"{type(error).__name__}: {error}")
+        finally:
+            self._running = None
+            self._lock.release()
+
+    def _backtest(
+        self, number: int, strategy: ModuleType, inputs: Inputs, now: datetime
+    ) -> dict:
+        """The result as it is saved. Raises if there is none worth showing."""
+        yesterday = now.date() - timedelta(days=1)
+        companies, notes = universe(self._history_file, strategy, inputs.book, now.date())
+        feed = self._make_feed(self._folder, now)
+        since = f"Running since {now:%H:%M:%S}:"
+        weekdays = TradingCalendar(inputs.holidays, set())
+
+        loaded: list[tuple[Company, CandleSet]] = []
+        untested: list[str] = []
+        failures = failed = 0
+        for done, company in enumerate(companies):
+            self._running = (
+                number,
+                f"{since} {done} of {len(companies)} companies, {feed.requests} requests sent.",
+            )
+            if company.listing_date is None:
+                untested.append(f"{company.symbol}: no listing date")
+                continue
+            try:
+                raw = _charts(feed, company, weekdays, strategy.LAST_SHOWN_DAY, yesterday)
+            except ValueError as error:
+                reason = str(error).split(". ")[0]  # the rest speaks of companies.csv
+                untested.append(f"{company.symbol}: {reason}")
+                failures += 1
+                failed += 1
+                if failures == FAILURES_IN_A_ROW:
+                    raise FeedDown(
+                        f"{failures} companies in a row could not be fetched, last "
+                        f"{company.symbol}: {reason}"
+                    ) from None
+                continue
+            failures = 0
+            loaded.append((company, raw))
+
+        if failed > max(FAILURES_IN_A_ROW, len(companies) * FAILED_SHARE / 100):
+            raise FeedDown(
+                f"{failed} of {len(companies)} companies could not be fetched, last {untested[-1]}"
+            )
+        self._running = (number, f"{since} calculating.")
+        dates = {c.start.date() for _, raw in loaded for chart in raw.values() for c in chart}
+        if not dates:
+            raise FeedDown("INDmoney returned no candles for any company.")
+        calendar = TradingCalendar(inputs.holidays, dates)
+
+        trades: list[Trade] = []
+        without: list[Trade] = []
+        left_out: list[str] = []
+        doubts: list[str] = []
+        for company, raw in loaded:
+            found: list[str] = []
+            trade, why = _judge(strategy, company, raw, raw, calendar, yesterday, found)
+            window_end = weekdays.nth_day(company.listing_date, strategy.LAST_SHOWN_DAY)
+            missing = [
+                report.CHART_NAMES[tf] for tf in Timeframe
+                if all(c.start.date() > window_end for c in raw[tf])
+            ]
+            if missing and company.listing_date >= history.INTRADAY_FROM:
+                doubts.append(f"{company.symbol}: no {' and no '.join(missing)} candles.")
+            doubts += found
+            if found or why or (trade and trade.note):
+                feed.forget(company.symbol)  # it may have been a fault, so the next run asks again
+            if why:
+                untested.append(f"{company.symbol}: {why}")
+                continue
+            if trade:
+                trades.append(trade)
+            # A hole in the 1-hour chart shows only here: above, 15-minute candles fill it.
+            also: list[str] = []
+            known = trade.note if trade else ""
+            trade, why = _judge(
+                strategy, company, {**raw, Timeframe.M15: []}, raw, calendar, yesterday, also
+            )
+            also = [line for line in also if line not in found]
+            if trade and trade.note and not known:
+                also.append(f"{company.symbol}: {trade.note}")
+            doubts += [f"{line} (Without the 15-minute chart.)" for line in also]
+            if also or why:
+                feed.forget(company.symbol)
+            if why:
+                left_out.append(f"{company.symbol}: left out without the 15-minute chart, {why}")
+            if trade:
+                without.append(trade)
+
+        for group in (trades, without):  # newest buy first
+            group.sort(key=lambda t: t.match.company.symbol)
+            group.sort(key=lambda t: t.match.entry_at, reverse=True)
+
+        listings = [c.listing_date for c in companies if c.listing_date]
+        lists = [{"title": f"NOT TESTED ({len(untested)})", "lines": untested}]
+        data_notes = notes + list(dict.fromkeys(feed.problems)) + doubts + left_out
+        if data_notes:
+            lists.append({"title": f"DATA NOTES ({len(data_notes)})", "lines": data_notes})
+        page = {
+            "heading": (
+                f"Run on {when(now)} IST. {len(companies)} companies listed from "
+                f"{min(listings):%d %b %Y} to {max(listings):%d %b %Y}, candles up to "
+                f"{max(dates):%d %b %Y}."
+            ),
+            "labels": _labels(trades),
+            "tables": _tables(strategy.EXIT_PLANS, trades, without),
+            "lists": lists,
+        }
+        if untested:
+            page["labels"].insert(0, (
+                f"{len(untested)} of {len(companies)} companies could not be tested, see NOT "
+                "TESTED."
+            ))
+        # A history file that was cut short must not pass for the whole test.
+        most = max(len(companies), self._results.get(_slug(strategy), {}).get("most", 0))
+        if len(companies) < most:
+            page["labels"].insert(0, (
+                f"Only {len(companies)} companies this time, {most} in an earlier run. "
+                f"Is {self._history_file.name} complete?"
+            ))
+        return {
+            "most": most,
+            "result": page,
+            "csv": _csv_text(strategy.EXIT_PLANS, trades, without),
+            "csv_name": f"{_slug(strategy)}-backtest-{now:%Y-%m-%d}.csv",
+        }

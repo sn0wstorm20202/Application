@@ -40,7 +40,8 @@ py -3.12 -m venv .venv
 - `--as-of` replays the scan at a past time (IST).
 - `--web` shows the signals and the IPO list on a page at http://127.0.0.1:8765/ (or the port given),
   which only this computer can open. It scans every 60 seconds, or every `--watch` seconds. Stop it
-  with Ctrl+C. It cannot be combined with `--as-of`.
+  with Ctrl+C. It cannot be combined with `--as-of`. Each strategy has a LIVE and a BACKTEST view
+  there.
 
 ## Live data from INDmoney
 
@@ -82,6 +83,29 @@ under "Data problems" and the saved list is used.
 
 What cannot be had: a market cap before listing, the anchor book as figures (there is only a link to
 NSE's document), and IPOs that closed more than about 4 weeks before the first run.
+
+## Backtest
+
+Start `.venv\Scripts\python.exe -m scanner --live --web`, choose BACKTEST beside the strategy and press
+RUN BACKTEST. It needs live data and the token; with `--sample --web` the view only says so. The run
+goes on in the background. The first one takes a few minutes, later ones fetch only the missing
+days. The last finished result is shown again after a restart, and DOWNLOAD CSV gives its trades.
+
+- **Companies:** those in `ipo_history.csv` (mainboard IPOs since 2020 with final QIB above 50x), plus
+  newer listings from the IPO list.
+- **Rules:** entries come from the same code as the live signals, exits from the strategy's two exit
+  plans. Only completed days are used, and a second variant leaves out the 15-minute chart.
+- **Files:** candles and the result are kept in `data/backtest`. Delete that folder to start afresh.
+  When INDmoney rescales old prices after a split or bonus, that company's candles are fetched again.
+- **Doubtful candles:** a company with missing or contradicting candles is listed under DATA NOTES and
+  asked for again by the next run. A run in which many companies cannot be fetched keeps the old result.
+- **Beside the live scan:** both share the limit of 4 requests a second, and the backtest waits while a
+  live scan runs. Start only one copy of the program: two copies together can pass INDmoney's limit.
+
+Limits of the figures: returns are after 0.5% costs and before tax. Open trades are valued at the last
+close, not sold. Before about August 2024 only the daily chart exists, so results before and after are
+not alike. The sample is small, and the rules were chosen on this same data, so expect less from new
+trades. Past results do not promise future ones.
 
 ## CSV formats
 

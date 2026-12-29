@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from scanner import ipo_breakout, ipos, web
+from scanner.backtest import Backtester
 from scanner.feed import SAMPLE_DIR, CsvFeed, FeedDown, load_companies, load_holidays
 from scanner.indmoney import SETTLE, IndmoneyFeed
 from scanner.market import IST, Company
@@ -163,6 +164,7 @@ def run_web(args: argparse.Namespace) -> int:
         load_holidays(HOLIDAYS_FILE)[0],
         market_clock,
         lambda: datetime.now(IST),
+        Backtester(Path(args.data_dir), lambda: datetime.now(IST)) if args.live else None,
     )
     try:
         server = web.make_server(args.web, monitor)

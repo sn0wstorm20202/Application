@@ -24,6 +24,9 @@ body > * { flex: none; }
 .band { display: flex; flex-wrap: wrap; gap: 0 24px; padding-right: 6px; background: #7A0C1E; color: #FFFFFF; line-height: 20px; }
 .band .box { padding: 0 24px 0 6px; background: #F7941D; color: #000000; }
 .band #strategies { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.choice { display: flex; gap: 8px; }
+.band button { padding: 0 8px; }
+.band button[aria-pressed="true"] { background: #F7941D; color: #000000; }
 
 h2 { display: inline-block; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
 
@@ -67,12 +70,25 @@ td.detail { padding: 4px 6px 8px 30px; white-space: normal; background: #0A0A0A;
 .news ol { list-style: decimal inside; padding: 1px 6px; }
 .news p { padding: 1px 6px; }
 
+body.backtest .live-view, body:not(.backtest) #backtest-panel { display: none; }
+#backtest-panel { flex: 1 1 0; min-height: 120px; }
+.run { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 2px 6px; }
+#run { padding: 0 8px; background: #F7941D; color: #000000; }
+#run:disabled { background: #2B2B2B; color: #9A8560; cursor: default; text-decoration: none; }
+#backtest .legend { display: block; }
+#backtest h3 { display: inline-block; margin-top: 8px; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
+#backtest table { width: auto; }
+#backtest th { white-space: pre-line; }
+#backtest > div > div, #backtest p { padding: 1px 6px; }
+
 /* Old data is grey, so it cannot be read as current. */
 body.down .status, body.down .status *, body.down .band, body.down .band *,
 body.down section, body.down section *, body.down .legend,
 .stale, .stale * { color: #808080 !important; }
 body.down .band, body.down .band .box, body.down .news { background: #1E1E1E; }
-body.down section h2, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
+body.down section h2, body.down section h3, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
+body.down .band button[aria-pressed="true"] { background: #4A4A4A; }
+body.down #run { background: #1E1E1E; }
 
 @media (max-width: 899px) {
   body { display: block; height: auto; overflow: visible; }

@@ -20,15 +20,25 @@
   <span class="box">STRATEGIES</span>
   <span id="strategies"></span>
 </nav>
-<section id="signals-panel" class="panel">
+<section id="signals-panel" class="panel live-view">
   <h2>SIGNALS</h2>
   <div id="signals" class="scroll"></div>
 </section>
-<section id="ipos-panel" class="panel list">
+<section id="ipos-panel" class="panel list live-view">
   <h2>IPO LIST</h2>
   <div id="ipos" class="scroll"></div>
 </section>
-<ul class="legend">
+<section id="backtest-panel" class="panel">
+  <h2>BACKTEST</h2>
+  <div class="run">
+    <button id="run" type="button" disabled>RUN BACKTEST</button>
+    <span id="run-text"></span>
+    <a id="download" download hidden>DOWNLOAD CSV</a>
+  </div>
+  <div id="run-error" class="alarm" hidden></div>
+  <div id="backtest" class="scroll"></div>
+</section>
+<ul class="legend live-view">
   <li>n/a: the source does not publish it. Upcoming IPOs often have no dates, price or size yet.</li>
   <li>Market cap: only after listing on NSE's main board. Before that there is no reliable source; see the prospectus.</li>
   <li>Anchor book: NSE publishes only a document, so it is a link. Some companies have none.</li>
@@ -36,7 +46,7 @@
   <li>IPO size, price, dates, subscription and financials are INDmoney's figures. Check them in the prospectus.</li>
   <li>IPOs that closed over about 4 weeks before the first run are not listed. The list grows from then on.</li>
 </ul>
-<section class="news">
+<section class="news live-view">
   <h2 id="problems-title">DATA PROBLEMS</h2>
   <div id="problems" class="scroll"></div>
 </section>

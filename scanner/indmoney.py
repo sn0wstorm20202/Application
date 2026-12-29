@@ -11,11 +11,13 @@ import io
 import json
 import os
 import re
+import threading
 import time as clock
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from decimal import Decimal
@@ -151,10 +153,44 @@ def _epoch_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
 
+class Limiter:
+    """Spaces the requests of the whole program. Background work waits while a live scan runs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle = threading.Condition()
+        self._scans = 0
+        self._last = 0.0
+
+    @contextmanager
+    def live_scan(self) -> Iterator[None]:
+        with self._idle:
+            self._scans += 1
+        try:
+            yield
+        finally:
+            with self._idle:
+                self._scans -= 1
+                self._idle.notify_all()
+
+    def wait(self, background: bool = False) -> None:
+        """Return when the next request may be sent."""
+        if background:
+            with self._idle:
+                self._idle.wait_for(lambda: not self._scans)
+        with self._lock:
+            clock.sleep(max(0.0, self._last + SECONDS_BETWEEN_CALLS - clock.monotonic()))
+            self._last = clock.monotonic()
+
+
+LIMITER = Limiter()
+
+
 class IndmoneyFeed:
     """Candles for one scan. `now` is the scan time, `wall` the real time."""
 
     label = "INDMONEY DATA"
+    background = False  # True: its requests give way to a live scan
 
     def __init__(
         self,
@@ -180,8 +216,9 @@ class IndmoneyFeed:
         """The body of a successful answer. Raises FeedDown, or ValueError for this request only."""
         url = f"{BASE_URL}{path}?{urllib.parse.urlencode(query)}"
         for attempt in range(ATTEMPTS):
-            wait = SECONDS_BETWEEN_CALLS if attempt == 0 else 2.0**attempt
-            clock.sleep(max(0.0, self._last_call + wait - clock.monotonic()))
+            if attempt:
+                clock.sleep(max(0.0, self._last_call + 2.0**attempt - clock.monotonic()))
+            LIMITER.wait(self.background)
             self._last_call = clock.monotonic()
             try:
                 status, body = self._fetch(url, self._token)

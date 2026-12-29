@@ -67,6 +67,18 @@ class Breakout:
 
 
 @dataclass(frozen=True)
+class ExitPlan:
+    """How a strategy sells. Targets and stops are in per cent of the buy price."""
+
+    name: str
+    targets: tuple[tuple[Decimal, Decimal], ...]  # (gain in per cent, share of the position)
+    raise_at_pct: Decimal
+    raised_stop_pct: Decimal
+    trail_pct: Decimal  # below the highest price since buying
+    max_days: int | None  # trading days after the buy day
+
+
+@dataclass(frozen=True)
 class Match:
     company: Company
     strategy: str

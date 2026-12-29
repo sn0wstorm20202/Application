@@ -23,7 +23,8 @@ from scanner.market import (
 )
 
 # Each strategy is a module with NAME, QIB_MUST_EXCEED, LAST_BREAKOUT_DAY, LAST_SHOWN_DAY,
-# is_excluded(company) and find_match(...).
+# is_excluded(company) and find_match(...). EXIT_PLANS (market.ExitPlan) is optional: without it
+# there is no backtest.
 STRATEGIES = [ipo_breakout]
 
 CHART_NAMES = {Timeframe.M15: "15-minute", Timeframe.H1: "1-hour", Timeframe.D1: "daily"}

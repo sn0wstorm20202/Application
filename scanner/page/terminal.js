@@ -11,7 +11,12 @@ var busy = false;
 var timer = null;
 var shown = {};        // what each table was built from, as JSON text
 var openSlug = null;
+var choices = [];      // the LIVE and BACKTEST buttons
 var state = null;
+var chosen = {number: 1, view: "live"};
+var isDown = false;
+var starting = false;  // a POST is under way
+var runMessage = "";   // why the last RUN did not start
 
 function el(tag, text, className) {
   var node = document.createElement(tag);
@@ -78,11 +83,12 @@ function replaceKeepingScroll(box, node) {
 
 function showSignals() {
   var status = state.scan.status;
-  if (!changed("signals", [state.signals, status, state.scan.unchecked])) return;
+  if (!changed("signals", [state.signals, status, state.scan.unchecked, chosen.number])) return;
+  var signals = state.signals.filter(function (signal) { return signal.strategy === chosen.number; });
   var result = table(["S", "STATE", "SYMBOL", "COMPANY", "DAY", "LISTING HIGH", "BUY RANGE",
     "STOP", "ENTRY", "+25%", "+50%"], [4, 5, 6, 7, 8, 9, 10]);
   var body = result.tBodies[0];
-  state.signals.forEach(function (signal) {
+  signals.forEach(function (signal) {
     var row = body.insertRow();
     [[signal.strategy, ""], [signal.state, "wrap " + signal.tone], [signal.symbol, "white"],
       [signal.name, "wrap"], [signal.day, "num"], [signal.high, "num"],
@@ -94,7 +100,7 @@ function showSignals() {
       return line.trim();
     }).join("\n"), "lines");
   });
-  if (!state.signals.length) {
+  if (!signals.length) {
     var skipped = state.scan.unchecked;
     var empty = status === "ok" ? "No matching companies." + (skipped
       ? " " + skipped + " could not be checked, see data problems." : "")
@@ -160,9 +166,8 @@ function ipoRow(body, ipo, columns) {
   row.appendChild(name);
 
   row.appendChild(el("td", ipo.board));
-  ipo.views.forEach(function (view) {
-    row.appendChild(el("td", view.text, "wrap " + view.tone));
-  });
+  var view = ipo.views[chosen.number - 1];
+  row.appendChild(el("td", view.text, "wrap " + view.tone));
   [[ipo.qib, subscription], [ipo.retail, subscription], [ipo.nii, subscription],
     [ipo.total, subscription], [ipo.size, "num"], [ipo.price, "num"], [ipo.open, "num"],
     [ipo.close, "num"], [ipo.listing, "num"], [ipo.market_cap, "num"]].forEach(function (pair) {
@@ -176,8 +181,9 @@ function ipoRow(body, ipo, columns) {
 }
 
 function showIpos() {
-  if (!changed("ipos", [state.ipos, state.strategies, openSlug])) return;
-  var names = state.strategies.map(function (s) { return s.number + ") " + s.name.toUpperCase(); });
+  if (!changed("ipos", [state.ipos, state.strategies, openSlug, chosen.number])) return;
+  var names = state.strategies.filter(function (s) { return s.number === chosen.number; })
+    .map(function (s) { return s.number + ") " + s.name.toUpperCase(); });
   var headings = ["SYMBOL", "COMPANY", "BOARD"].concat(names, ["QIB", "RETAIL", "NII", "TOTAL",
     "SIZE RS CR", "PRICE", "OPEN", "CLOSE", "LISTING", "MKT CAP RS CR"]);
   var first = 3 + names.length;
@@ -214,6 +220,118 @@ function showProblems() {
   var list = el("ol");
   state.problems.forEach(function (line) { list.appendChild(el("li", line)); });
   replaceKeepingScroll(byId("problems"), state.problems.length ? list : el("p", "None."));
+}
+
+function resultTable(part) {
+  var made = table(part.headings, part.numeric);
+  part.rows.forEach(function (values) {
+    var row = made.tBodies[0].insertRow();
+    values.forEach(function (value, i) {
+      var kind = i === values.length - 1 ? "wrap" : "";
+      if (part.numeric.indexOf(i) >= 0) {
+        kind = value !== null && value.charAt(0) === "-" ? "num negative" : "num";
+      }
+      row.appendChild(cell(value, kind));
+    });
+  });
+  return made;
+}
+
+function lineList(lines, className) {
+  if (!lines.length) return el("p", "None.");
+  var list = el("ul", null, className);
+  lines.forEach(function (line) { list.appendChild(el("li", line)); });
+  return list;
+}
+
+function resultView(result) {
+  var box = el("div");
+  box.appendChild(el("div", result.heading, "white"));
+  box.appendChild(lineList(result.labels, "legend"));
+  result.tables.forEach(function (part) {
+    box.appendChild(el("h3", part.title));
+    box.appendChild(resultTable(part));
+  });
+  result.lists.forEach(function (part) {
+    box.appendChild(el("h3", part.title));
+    box.appendChild(lineList(part.lines, "legend"));
+  });
+  return box;
+}
+
+function showBacktest() {
+  var test = state && state.backtests && state.backtests[chosen.number - 1];
+  byId("run").disabled = !test || !test.can_run || starting || isDown;
+  if (!test) return;
+  if (!test.can_run) runMessage = "";  // the status now says why
+  byId("run-text").textContent = runMessage || test.status;
+  byId("run-error").textContent = test.error || "";
+  byId("run-error").hidden = !test.error;
+  byId("download").href = "/api/backtest/" + test.number + ".csv";
+  byId("download").hidden = !test.result;
+  if (changed("backtest", [test.number, test.result])) {
+    replaceKeepingScroll(byId("backtest"), test.result ? resultView(test.result) : el("div"));
+  }
+}
+
+function run() {
+  starting = true;
+  runMessage = "";
+  showBacktest();
+  var control = new AbortController();
+  var limit = setTimeout(function () { control.abort(); }, LIMIT_MS);
+  var unanswered = "The backend did not answer.";
+  // No `mode` here: with this page's referrer policy, "same-origin" would send Origin: null.
+  fetch("/api/backtest/" + chosen.number,
+    {method: "POST", headers: {"X-Scanner": "run"}, signal: control.signal})
+    .then(function (response) {
+      if (response.status === 202) return "";
+      return response.json().then(function (answer) { return answer.message || unanswered; });
+    })
+    .catch(function () { return unanswered; })
+    .then(function (message) {
+      clearTimeout(limit);
+      starting = false;
+      runMessage = message;
+      showBacktest();
+      poll();
+    });
+}
+
+function markChosen() {
+  document.body.classList.toggle("backtest", chosen.view === "backtest");
+  choices.forEach(function (choice) {
+    var pressed = choice.number === chosen.number && choice.view === chosen.view;
+    choice.button.setAttribute("aria-pressed", String(pressed));
+  });
+}
+
+function choose(number, view) {
+  chosen = {number: number, view: view};
+  runMessage = "";
+  markChosen();
+  if (!state) return;
+  showSignals();
+  showIpos();
+  showBacktest();
+}
+
+function showStrategies() {
+  if (!changed("strategies", state.strategies)) return;
+  choices = [];
+  fill(byId("strategies"), state.strategies.map(function (s) {
+    var box = el("span", null, "choice");
+    box.appendChild(el("span", s.number + ") " + s.name));
+    ["live", "backtest"].forEach(function (view) {
+      var button = el("button", view.toUpperCase());
+      button.type = "button";
+      button.addEventListener("click", function () { choose(s.number, view); });
+      choices.push({number: s.number, view: view, button: button});
+      box.appendChild(button);
+    });
+    return box;
+  }));
+  markChosen();
 }
 
 function item(label, value) {
@@ -270,6 +388,8 @@ function showTitles(down) {
   byId("ipos-panel").classList.toggle("stale", overdue);
   document.querySelector("#signals-panel h2").textContent = "SIGNALS" + (down || overdue ? " OLD" : "");
   document.querySelector(".list h2").textContent = "IPO LIST" + (down || overdue ? " OLD" : "");
+  // An overdue live scan says nothing about the age of a backtest.
+  document.querySelector("#backtest-panel h2").textContent = "BACKTEST" + (down ? " OLD" : "");
   byId("problems-title").textContent = "DATA PROBLEMS"
     + (state ? " (" + state.problems.length + ")" : "") + (down ? " OLD" : "");
   var status = state && state.scan.status;
@@ -278,10 +398,12 @@ function showTitles(down) {
 }
 
 function showAll(down) {
+  isDown = down;
   document.body.classList.toggle("down", down);
   showStatus(down);
   showAlarms(down);
   showTitles(down);
+  showBacktest();  // last, so that nothing wrong in it can hide an alarm
 }
 
 function good(answer) {
@@ -290,11 +412,7 @@ function good(answer) {
   lastTime = timePart(answer.time);
   downSince = "";
   byId("time").textContent = answer.time + " IST";
-  if (changed("strategies", answer.strategies)) {
-    fill(byId("strategies"), answer.strategies.map(function (s) {
-      return el("span", s.number + ") " + s.name);
-    }));
-  }
+  showStrategies();
   showSignals();
   showIpos();
   showProblems();
@@ -334,4 +452,5 @@ document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") poll();
 });
 
+byId("run").addEventListener("click", run);
 poll();
