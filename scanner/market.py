@@ -104,6 +104,11 @@ class Match:
     stop_hit_at: datetime | None
     skip_reason: str | None
     notes: list[str]
+    breakout_day: int | None = None  # trading day of the first breakout
+    shown_until: date | None = None  # its last shown day
+    last_price: Decimal | None = None  # close of the newest completed candle
+    last_price_at: datetime | None = None
+    below_high_pct: Decimal | None = None  # of the last price; negative if above
 
 
 def session_open(d: date) -> datetime:
@@ -124,6 +129,10 @@ class TradingCalendar:
     def is_trading_day(self, d: date) -> bool:
         if d in self.dates_with_candles:
             return True
+        return self.is_regular_day(d)
+
+    def is_regular_day(self, d: date) -> bool:
+        """Not a special session on a weekend or holiday, which may last only an hour."""
         return d.weekday() < 5 and d not in self.holidays
 
     def day_number(self, listing: date, d: date) -> int:
@@ -168,7 +177,9 @@ def session_starts(d: date, tf: Timeframe) -> list[datetime]:
     return starts
 
 
-def _build_hours(m15: list[Candle], now: datetime) -> list[Candle]:
+def _build_hours(
+    m15: list[Candle], now: datetime, untraded: set[tuple[Timeframe, datetime]]
+) -> list[Candle]:
     groups: dict[datetime, list[Candle]] = {}
     for candle in m15:
         opening = session_open(candle.start.date())
@@ -181,6 +192,12 @@ def _build_hours(m15: list[Candle], now: datetime) -> list[Candle]:
         final_slot = end - timedelta(minutes=15)
         # A missing last slot with nothing after it may just be a late feed.
         closed = m15[-1].start >= final_slot
+        # A 15-minute candle in which nothing traded is not missing.
+        known = {c.start for c in parts}
+        slots = (
+            start + timedelta(minutes=15 * i)
+            for i in range((end - start) // timedelta(minutes=15))
+        )
         built.append(
             Candle(
                 start=start,
@@ -193,17 +210,23 @@ def _build_hours(m15: list[Candle], now: datetime) -> list[Candle]:
                 built=True,
                 open_known=parts[0].start == start,
                 close_known=parts[-1].start == final_slot,
-                parts_missing=len(parts) < (end - start) // timedelta(minutes=15),
+                parts_missing=any(
+                    s not in known and (Timeframe.M15, s) not in untraded for s in slots
+                ),
             )
         )
     return built
 
 
-def build_candle_set(raw: dict[Timeframe, list[Candle]], now: datetime) -> CandleSet:
+def build_candle_set(
+    raw: dict[Timeframe, list[Candle]],
+    now: datetime,
+    untraded: set[tuple[Timeframe, datetime]] = frozenset(),
+) -> CandleSet:
     """Cut the data off at `now` and fill 1-hour gaps from 15-minute candles.
 
     Daily candles are never built: the official close can differ from the last
-    15-minute price.
+    15-minute price. `untraded` holds the starts of candles in which nothing traded.
     """
     supplied: CandleSet = {}
     for tf in Timeframe:
@@ -219,6 +242,6 @@ def build_candle_set(raw: dict[Timeframe, list[Candle]], now: datetime) -> Candl
             candles.append(c)
         supplied[tf] = candles
 
-    hours = {c.start: c for c in _build_hours(supplied[Timeframe.M15], now)}
+    hours = {c.start: c for c in _build_hours(supplied[Timeframe.M15], now, untraded)}
     hours.update({c.start: c for c in supplied[Timeframe.H1]})
     return {**supplied, Timeframe.H1: [hours[start] for start in sorted(hours)]}

@@ -24,6 +24,8 @@ from scanner.market import (
 )
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
+# The listings of the backtest; the live scan takes those from it that it still follows.
+HISTORY_FILE = Path(__file__).resolve().parent.parent / "ipo_history.csv"
 
 SYMBOL_PATTERN = re.compile(r"[A-Z0-9&_-]{1,20}")
 BOARDS = ("mainboard", "sme")

@@ -19,7 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from scanner.feed import SYMBOL_PATTERN
-from scanner.indmoney import SERIES, http_get
+from scanner.indmoney import FOLLOWED_FOR, SERIES, http_get
 from scanner.market import IST
 
 SITE = "https://www.indmoney.com"
@@ -36,10 +36,11 @@ SECONDS_BETWEEN_CALLS = 1.0
 DETAILS_PER_ROUND = 40  # enough for the first run to reach every mainboard IPO
 ROUND_SECONDS = 60  # no detail page is started after this
 CLOSED_RETRY = timedelta(hours=1)
-CLOSED_FOLLOWED = timedelta(days=30)  # past the end of any trading window
-UPCOMING_RETRY = timedelta(hours=24)
 LISTS_WITHIN = timedelta(days=7)  # after closing, if no listing date was given
-LISTING_AWAITED = timedelta(days=20)
+# The QIB figure is retried until the window of a share that lists a week after closing is over.
+CLOSED_FOLLOWED = FOLLOWED_FOR + LISTS_WITHIN
+UPCOMING_RETRY = timedelta(hours=24)
+LISTING_AWAITED = FOLLOWED_FOR  # past the due listing date, while a breakout can still come
 FINAL_FROM = time(17, 0)  # bidding ends at 17:00 on the closing day
 
 SLUG_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -360,17 +361,23 @@ def _home_row(row: object, status: str) -> dict:
 
 
 def _rows(entries: list[tuple], parse: Callable) -> tuple[list[dict], list[str]]:
-    """(good rows, "slug: reason" of each bad one). If every row is bad, the page is."""
+    """(good rows, "slug: reason" of each bad one). If every row is bad, the page is.
+
+    A bad SME row is not named, because SME IPOs are not shown.
+    """
     good: list[dict] = []
     bad: list[str] = []
+    failure = ""
     for entry in entries:
         try:
             good.append(parse(*entry))
         except ValueError as error:
+            failure = failure or str(error)
             row = entry[0] if isinstance(entry[0], dict) else {}
-            bad.append(f"{row.get('slug') or row.get('key') or '?'}: {error}")
-    if bad and not good:
-        raise ValueError(bad[0].partition(": ")[2])
+            if "SME" not in (row.get("ipo_type"), row.get("type")):
+                bad.append(f"{row.get('slug') or row.get('key') or '?'}: {error}")
+    if failure and not good:
+        raise ValueError(failure)
     return good, bad
 
 
@@ -529,21 +536,21 @@ def _read_lists(web: _Web, records: dict[str, Ipo], saved: str) -> tuple[bool, l
 
 def _priority(ipo: Ipo, now: datetime) -> tuple[int, bool, int] | None:
     """Where the detail page stands in the queue, or None if it is not due."""
-    if ipo.final and ipo.details_at:
+    if ipo.board == "sme" or (ipo.final and ipo.details_at):  # SME IPOs are not shown
         return None
     today = now.date()
     age = now - ipo.details_at if ipo.details_at else None
-    sme = ipo.board != "mainboard"
+    unknown = ipo.board != "mainboard"  # after the mainboard ones
     closing = -ipo.close_date.toordinal() if ipo.close_date else 0
     where = stage(ipo, today)
     if where == "open":
-        return 0, sme, closing
+        return 0, unknown, closing
     if where == "closed":
         recent = ipo.close_date and today - ipo.close_date <= CLOSED_FOLLOWED
         if age is None or (age > CLOSED_RETRY and recent):
-            return 1, sme, closing
+            return 1, unknown, closing
         return None
-    return (2, sme, closing) if age is None or age > UPCOMING_RETRY else None
+    return (2, unknown, closing) if age is None or age > UPCOMING_RETRY else None
 
 
 def _is_final(ipo: Ipo, today: date) -> bool:

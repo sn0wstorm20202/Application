@@ -38,8 +38,11 @@ HEADERS = {
 }
 OVERDUE_INTERVALS = 3
 OVERDUE_EXTRA = timedelta(seconds=180)
+FIRST_LIVE_SCAN = timedelta(minutes=10)  # it may fetch up to 60 days for every company
 CLOCK_SLACK = timedelta(seconds=5)
 BUSY_FROM, BUSY_UNTIL = time_of_day(9, 0), time_of_day(16, 0)
+DISK_PAUSE = 300  # while the kept candles of several companies cannot be used
+DISK_COMPANIES = 5  # fewer cost too few requests to scan less often for
 QUIET_PAUSE = 900  # seconds between scans outside these hours
 IPO_DATA_OLD = timedelta(minutes=45)
 RUPEES_PER_CRORE = Decimal(10_000_000)
@@ -89,17 +92,25 @@ def _signal(match, sample: bool) -> dict:
     def text(value: Decimal | None) -> str | None:
         return None if value is None else money(value)
 
+    number, strategy = next(
+        (number, strategy) for number, strategy in enumerate(report.STRATEGIES, 1)
+        if strategy.NAME == match.strategy
+    )
+    window = tone = None
+    if match.breakout_day:
+        window, tone = strategy.window_label(match.breakout_day)
+
     return {
-        "strategy": next(
-            number for number, strategy in enumerate(report.STRATEGIES, 1)
-            if strategy.NAME == match.strategy
-        ),
+        "strategy": number,
         "state": match.state.value,
         "tone": report.TONES[match.state],
         "symbol": match.company.symbol,
         "name": match.company.name,
         "day": match.trading_day,
+        "window": window,
+        "window_tone": tone,
         "high": text(match.listing_day_high),
+        "below": None if match.below_high_pct is None else f"{match.below_high_pct}%",
         "buy": None if match.buy_low is None
         else f"{money(match.buy_low)} to {money(match.buy_high)}",
         "stop": text(match.stop_loss),
@@ -164,7 +175,6 @@ def _ipo(ipo: Ipo, last: _Round, now: datetime, sample: bool) -> dict:
         "symbol": symbol or None,
         "symbol_confirmed": ipo.nse_symbol is not None,
         "name": ipo.name,
-        "board": {"mainboard": "Mainboard", "sme": "SME"}.get(ipo.board, "Unknown"),
         "views": [{"text": text, "tone": tone} for text, tone in views],
         "qib": figure(ipo.qib),
         "retail": figure(ipo.retail),
@@ -183,6 +193,7 @@ def _ipo(ipo: Ipo, last: _Round, now: datetime, sample: bool) -> dict:
         "prospectus": ipo.prospectus,
         "anchor": ANCHOR_URL.format(urllib.parse.quote(symbol, safe="")) if anchor else None,
         "note": next((line for line in inputs.problems if symbol and line.startswith(start)), ""),
+        "daily": getattr(getattr(last.scan, "feed", None), "daily_notes", {}).get(symbol, ""),
     }
 
 
@@ -252,14 +263,18 @@ class Monitor:
     def _pause(self) -> int:
         """Seconds until the next round: longer after a good scan while nothing trades."""
         now = self._market_clock()
+        scan = self._last.scan
+        interval = self._interval
+        if scan and getattr(scan.feed, "direct", 0) >= DISK_COMPANIES:
+            interval = max(interval, DISK_PAUSE)
         saves_requests = self._source == IndmoneyFeed.label and self._last.status == "ok"
         if not saves_requests or BUSY_FROM <= now.time() < BUSY_UNTIL:
-            return self._interval
+            return interval
         pause = QUIET_PAUSE
         if now.time() < BUSY_FROM:
             opening = datetime.combine(now.date(), BUSY_FROM, now.tzinfo)
             pause = min(pause, int((opening - now).total_seconds()) + 1)
-        return max(self._interval, pause)
+        return max(interval, pause)
 
     def _market_caps(self, inputs: Inputs, scan: Scan) -> tuple[dict[str, Decimal], str]:
         if not isinstance(scan.feed, IndmoneyFeed):
@@ -301,6 +316,8 @@ class Monitor:
         # Only one long pause counts, or a scan from before 09:00 would pass as new for too long.
         spare = (OVERDUE_INTERVALS - 1) * self._interval
         limit = timedelta(seconds=self._wait + spare) + OVERDUE_EXTRA
+        if last.finished is None and self._source == IndmoneyFeed.label:
+            limit = max(limit, FIRST_LIVE_SCAN)
 
         problems: list[str] = []
         if scan:
@@ -339,6 +356,7 @@ class Monitor:
             "ipos": [
                 _ipo(ipo, last, market_now, sample)
                 for ipo in _ordered(inputs.book.ipos, market_now.date())
+                if not report.is_sme(ipo, inputs.typed)
             ] if inputs else [],
             "backtests": self._backtester.state(inputs is not None),
         }

@@ -2,7 +2,9 @@
 
 Days are trading-day numbers counted from a Monday listing on 4 Aug 2025:
 1=Mon 4, 2=Tue 5, 3=Wed 6, 4=Thu 7, 5=Fri 8, 6=Mon 11, 7=Tue 12, 8=Wed 13,
-9=Thu 14, 10=Fri 15, 11=Mon 18. The listing-day high used by default is 1000.
+9=Thu 14, 10=Fri 15, 11=Mon 18, 16=Mon 25, 20=Fri 29, 21=Mon 1 Sep, 25=Fri 5 Sep,
+60=Fri 24 Oct, 61=Mon 27 Oct, 69=Thu 6 Nov, 70=Fri 7 Nov.
+The listing-day high used by default is 1000.
 """
 
 from __future__ import annotations
@@ -16,7 +18,9 @@ from scanner.market import IST, Candle, Company, Timeframe, TradingCalendar
 
 M15, H1, D1 = Timeframe.M15, Timeframe.H1, Timeframe.D1
 
-DAYS = [date(2025, 8, d) for d in (4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18)]
+# The weekdays from the listing on.
+DAYS = [date(2025, 8, 4) + timedelta(days=i) for i in range(120)]
+DAYS = [d for d in DAYS if d.weekday() < 5]
 
 
 def day(n) -> date:
@@ -109,7 +113,7 @@ def seen_at(candles, now):
     return out
 
 
-def run(now, *, m15=(), h1=(), d1=None, who=None, holidays=()):
+def run(now, *, m15=(), h1=(), d1=None, who=None, holidays=(), untraded=()):
     """find_match on exactly the charts given, so each chart can be tested alone."""
     who = who or company()
     if d1 is None:
@@ -119,7 +123,7 @@ def run(now, *, m15=(), h1=(), d1=None, who=None, holidays=()):
         set(holidays), {c.start.date() for chart in charts.values() for c in chart}
     )
     visible = {tf: seen_at(chart, now) for tf, chart in charts.items()}
-    return find_match(who, visible, calendar, now)
+    return find_match(who, visible, calendar, now, set(untraded))
 
 
 def write_data(root, companies, candles):

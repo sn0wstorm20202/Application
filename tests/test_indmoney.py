@@ -15,9 +15,9 @@ from scanner import __main__ as cli
 from scanner import indmoney
 from scanner.feed import CsvFeed, FeedDown, load_companies, load_holidays
 from scanner.indmoney import IndmoneyFeed, http_get, read_token
-from scanner.ipo_breakout import LAST_SHOWN_DAY, find_match
+from scanner.ipo_breakout import find_match
 from scanner.market import IST, Timeframe, TradingCalendar, build_candle_set, session_close
-from test_replay import PACK
+from test_replay import PACK, window_of_the_pack  # noqa: F401  (a fixture)
 
 M15, H1, D1 = Timeframe
 TFS = {"15minute": M15, "60minute": H1, "1day": D1}
@@ -37,6 +37,16 @@ class FakeApi:
         self.answers = []  # served first, as (status, body)
         self.edit = lambda candles: candles
         self.quotes = {}  # by scrip code
+        self.nse_files = {}  # text of NSE's daily file, by date; 404 for any other day
+        self.nse_asked = []
+        self.unserved = set()  # symbols whose candles cannot be served
+
+    def nse(self, url):
+        self.nse_asked.append(url)
+        day = datetime.strptime(url.removesuffix(".csv")[-8:], "%d%m%Y").date()
+        if day in self.nse_files:
+            return 200, self.nse_files[day].encode()
+        return 404, b""
 
     def __call__(self, url, token):
         assert token == TOKEN
@@ -58,16 +68,19 @@ class FakeApi:
         end = datetime.fromtimestamp(int(query["end_time"]) / 1000, IST)
         start = datetime.fromtimestamp(int(query["start_time"]) / 1000, IST)
         start = max(start, end - LIMITS[tf])  # a window that is too wide loses its oldest part
-        code = query["scrip-codes"]
-        symbol = self.symbols[int(code.removeprefix("NSE_")) - 1]
-        candles = [
-            {"ts": int(c.start.timestamp()), "o": float(c.open), "h": float(c.high),
-             "l": float(c.low), "c": float(c.close), "v": 100}
-            for c in self.charts.get((symbol, tf), []) if start <= c.start < end
-        ]
-        return 200, json.dumps(
-            {"success": True, "data": {code: {"candles": self.edit(candles) or None}}}
-        ).encode()
+        data, errors = {}, []
+        for code in query["scrip-codes"].split(","):
+            symbol = self.symbols[int(code.removeprefix("NSE_")) - 1]
+            if symbol in self.unserved:  # missing in data and named in errors
+                errors.append(code)
+                continue
+            candles = [
+                {"ts": int(c.start.timestamp()), "o": float(c.open), "h": float(c.high),
+                 "l": float(c.low), "c": float(c.close), "v": 100}
+                for c in self.charts.get((symbol, tf), []) if start <= c.start < end
+            ]
+            data[code] = {"candles": self.edit(candles) or None}
+        return 200, json.dumps({"success": True, "data": data, "errors": errors}).encode()
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +90,7 @@ def no_waiting(monkeypatch):
 
 
 def make(tmp_path, api, now, wall=None):
-    return IndmoneyFeed(tmp_path, now, wall=wall or now, fetch=api, token=TOKEN)
+    return IndmoneyFeed(tmp_path, now, wall=wall or now, fetch=api, token=TOKEN, nse_fetch=api.nse)
 
 
 def simple_api(**kwargs):
@@ -196,7 +209,7 @@ def test_daily_candles_before_the_listing_date_are_fetched(tmp_path):
 
 
 @pytest.mark.parametrize("who", [
-    company(listing=5), company(listing=day(1) - timedelta(days=60)), company(qib=None),
+    company(listing=5), company(listing=day(1) - timedelta(days=120)), company(qib=None),
 ])
 def test_companies_outside_the_window_are_not_requested(tmp_path, who):
     api = simple_api()
@@ -324,7 +337,8 @@ def test_live_command_line(tmp_path, monkeypatch, capsys):
     assert "NOT SCANNED: no access token" in out and "No matching" not in out
 
     (tmp_path / ".env").write_text(f"{indmoney.TOKEN_NAME}={TOKEN}", "utf-8")
-    monkeypatch.setattr(IndmoneyFeed.__init__, "__defaults__", (None, simple_api(), None))
+    api = simple_api()
+    monkeypatch.setattr(IndmoneyFeed.__init__, "__defaults__", (None, api, None, api.nse))
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert "INDMONEY DATA" in out and "REPLAY" in out
@@ -352,7 +366,9 @@ def test_a_live_scan_looks_a_moment_back(monkeypatch, capsys):
 
 
 @pytest.mark.skipif(not PACK.is_file(), reason="replay-pack.zip not found")
-def test_the_backtest_pack_gives_the_same_result_through_the_api(tmp_path):
+def test_the_backtest_pack_gives_the_same_result_through_the_api(
+    tmp_path, window_of_the_pack  # noqa: F811
+):
     with zipfile.ZipFile(PACK) as pack:
         pack.extractall(tmp_path)
     files = CsvFeed(tmp_path)
@@ -364,7 +380,7 @@ def test_the_backtest_pack_gives_the_same_result_through_the_api(tmp_path):
     )
     matches = 0
     for who in companies:
-        now = session_close(calendar.nth_day(who.listing_date, LAST_SHOWN_DAY))
+        now = session_close(calendar.nth_day(who.listing_date, 11))
         feed = make(tmp_path, api, now, wall=now + timedelta(days=1))
         got = {tf: feed.get_candles(who, tf) for tf in Timeframe}
         want = {tf: api.charts[(who.symbol, tf)] for tf in Timeframe}
@@ -373,7 +389,7 @@ def test_the_backtest_pack_gives_the_same_result_through_the_api(tmp_path):
         ]
         assert results[0] == results[1], who.symbol
         matches += results[0][0] is not None
-    assert matches == 54  # 52 signals and 2 skipped trades
+    assert matches == 60  # 58 signals and 2 skipped trades
 
 
 def test_market_caps(tmp_path):

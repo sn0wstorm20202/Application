@@ -54,7 +54,7 @@ def scan_inputs(tmp_path, monkeypatch, *found):
 @pytest.mark.parametrize("changes, reported", [
     (dict(planned_listing=date(2025, 8, 5)), True),
     (dict(planned_listing=date(2025, 8, 6)), False),   # today
-    (dict(planned_listing=date(2025, 7, 10)), False),  # long over
+    (dict(planned_listing=date(2025, 3, 20)), False),  # long over
     (dict(close_date=date(2025, 7, 29)), True),        # no planned date: 7 days after closing
     (dict(close_date=date(2025, 7, 31)), False),
     (dict(close_date=date(2025, 7, 29), qib=Decimal("22")), False),

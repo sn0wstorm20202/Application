@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from scanner import ipo_breakout
 from scanner.feed import CsvFeed, load_companies, load_holidays
-from scanner.ipo_breakout import LAST_SHOWN_DAY, find_match
 from scanner.market import State, Timeframe, TradingCalendar, build_candle_set, session_close
 
 PACK = Path(
@@ -34,8 +34,14 @@ def outcome(match):
     return ("SIGNAL", first.timeframe.value, start, f"{match.entry_at:%Y-%m-%d %H:%M}")
 
 
+@pytest.fixture
+def window_of_the_pack(monkeypatch):
+    """The pack was backtested with breakouts up to day 10: the main window."""
+    monkeypatch.setattr(ipo_breakout, "LAST_BREAKOUT_DAY", 10)
+
+
 @pytest.mark.skipif(not PACK.is_file(), reason="replay-pack.zip not found")
-def test_replay_matches_the_backtest(tmp_path):
+def test_replay_matches_the_backtest(tmp_path, window_of_the_pack, monkeypatch):
     with zipfile.ZipFile(PACK) as pack:
         pack.extractall(tmp_path)
     feed = CsvFeed(tmp_path)
@@ -51,9 +57,14 @@ def test_replay_matches_the_backtest(tmp_path):
     assert len(expected) == len(companies) == 213
 
     wrong = []
-    for company in companies:
-        now = session_close(calendar.nth_day(company.listing_date, LAST_SHOWN_DAY))
-        match, _ = find_match(company, build_candle_set(raw[company.symbol], now), calendar, now)
+    looked_at = {  # a day-10 breakout is bought on day 11
+        c.symbol: session_close(calendar.nth_day(c.listing_date, 11)) for c in companies
+    }
+
+    def check(company):
+        now = looked_at[company.symbol]
+        match, _ = ipo_breakout.find_match(
+            company, build_candle_set(raw[company.symbol], now), calendar, now)
         row = expected[company.symbol]
         want = (row["result"],)
         if row["result"] == "SIGNAL":
@@ -65,4 +76,14 @@ def test_replay_matches_the_backtest(tmp_path):
             for name in ("entry_price", "stop_loss", "listing_day_high"):
                 if abs(getattr(match, name) - Decimal(row[name])) > PAISA:
                     wrong.append((company.symbol, name, row[name], getattr(match, name)))
+
+    for company in companies:
+        check(company)
+    counts = [row["result"] for row in expected.values()]
+    assert [counts.count(name) for name in ("SIGNAL", "SKIPPED", "NONE")] == [58, 2, 153]
+    # The whole window changes none of these signals by the close of day 11.
+    monkeypatch.setattr(ipo_breakout, "LAST_BREAKOUT_DAY", 60)
+    for company in companies:
+        if expected[company.symbol]["result"] == "SIGNAL":
+            check(company)
     assert wrong == []

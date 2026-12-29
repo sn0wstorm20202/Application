@@ -85,18 +85,21 @@ function showSignals() {
   var status = state.scan.status;
   if (!changed("signals", [state.signals, status, state.scan.unchecked, chosen.number])) return;
   var signals = state.signals.filter(function (signal) { return signal.strategy === chosen.number; });
-  var result = table(["S", "STATE", "SYMBOL", "COMPANY", "DAY", "LISTING HIGH", "BUY RANGE",
-    "STOP", "ENTRY", "+25%", "+50%"], [4, 5, 6, 7, 8, 9, 10]);
+  var headings = ["S", "STATE", "SYMBOL", "COMPANY", "DAY", "WINDOW", "LISTING HIGH",
+    "BELOW HIGH", "BUY RANGE", "STOP", "ENTRY", "+25%", "+50%"];
+  var result = table(headings, [4, 6, 7, 8, 9, 10, 11, 12]);
   var body = result.tBodies[0];
   signals.forEach(function (signal) {
     var row = body.insertRow();
     [[signal.strategy, ""], [signal.state, "wrap " + signal.tone], [signal.symbol, "white"],
-      [signal.name, "wrap"], [signal.day, "num"], [signal.high, "num"],
-      [signal.buy, "num"], [signal.stop, "num"], [signal.entry, "num white"],
+      [signal.name, "wrap"], [signal.day, "num"],
+      // "|| null": an older backend does not send these
+      [signal.window || null, "wrap " + (signal.window_tone || "")], [signal.high, "num"],
+      [signal.below || null, "num"], [signal.buy, "num"], [signal.stop, "num"], [signal.entry, "num white"],
       [signal.target_25, "num"], [signal.target_50, "num"]].forEach(function (pair) {
       row.appendChild(cell(pair[0], pair[1]));
     });
-    wideRow(body, 11, signal.lines.slice(1).map(function (line) {
+    wideRow(body, headings.length, signal.lines.slice(1).map(function (line) {
       return line.trim();
     }).join("\n"), "lines");
   });
@@ -105,7 +108,7 @@ function showSignals() {
     var empty = status === "ok" ? "No matching companies." + (skipped
       ? " " + skipped + " could not be checked, see data problems." : "")
       : status === "starting" ? "First scan running" : "NOT SCANNED";
-    wideRow(body, 11, empty, "empty");
+    wideRow(body, headings.length, empty, "empty");
   }
   replaceKeepingScroll(byId("signals"), result);
 }
@@ -146,6 +149,7 @@ function detail(ipo) {
     : "not open yet";
   box.appendChild(el("div", "Subscription figures: " + kind, "dim"));
   if (ipo.note) box.appendChild(el("div", ipo.note, "warn"));
+  if (ipo.daily) box.appendChild(el("div", ipo.daily, "dim"));
   box.appendChild(link("Prospectus", ipo.prospectus));
   box.appendChild(link("Anchor book (NSE, PDF in a zip)", ipo.anchor));
   return box;
@@ -165,7 +169,6 @@ function ipoRow(body, ipo, columns) {
   name.appendChild(button);
   row.appendChild(name);
 
-  row.appendChild(el("td", ipo.board));
   var view = ipo.views[chosen.number - 1];
   row.appendChild(el("td", view.text, "wrap " + view.tone));
   [[ipo.qib, subscription], [ipo.retail, subscription], [ipo.nii, subscription],
@@ -184,9 +187,9 @@ function showIpos() {
   if (!changed("ipos", [state.ipos, state.strategies, openSlug, chosen.number])) return;
   var names = state.strategies.filter(function (s) { return s.number === chosen.number; })
     .map(function (s) { return s.number + ") " + s.name.toUpperCase(); });
-  var headings = ["SYMBOL", "COMPANY", "BOARD"].concat(names, ["QIB", "RETAIL", "NII", "TOTAL",
+  var headings = ["SYMBOL", "COMPANY"].concat(names, ["QIB", "RETAIL", "NII", "TOTAL",
     "SIZE RS CR", "PRICE", "OPEN", "CLOSE", "LISTING", "MKT CAP RS CR"]);
-  var first = 3 + names.length;
+  var first = 2 + names.length;
   var numeric = [];
   for (var i = first; i < headings.length; i++) numeric.push(i);
   var result = table(headings, numeric);

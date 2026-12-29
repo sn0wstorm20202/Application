@@ -259,9 +259,9 @@
    "board": "mainboard",
    "status": "closed",
    "page_symbol": "SMPOLD",
-   "open_date": "2025-06-27",
-   "close_date": "2025-07-01",
-   "planned_listing": "2025-07-07",
+   "open_date": "2025-03-27",
+   "close_date": "2025-04-01",
+   "planned_listing": "2025-04-07",
    "price_min": "95",
    "price_max": "100",
    "size_crore": "500",
@@ -273,7 +273,7 @@
    "final": true,
    "details_at": "2025-08-07T10:45:00+05:30",
    "nse_symbol": "SMPOLD",
-   "nse_listing_date": "2025-07-07"
+   "nse_listing_date": "2025-04-07"
   }
  ]
 }

@@ -18,11 +18,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from scanner import nse_daily
 from scanner.feed import FeedDown, make_candle
 from scanner.market import (
     IST,
@@ -35,6 +36,7 @@ from scanner.market import (
     session_close,
     session_open,
 )
+from scanner.nse_daily import SERIES, NseDaily
 
 BASE_URL = "https://api.indstocks.com"
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -60,12 +62,13 @@ CLOCK_SLOW_LIMIT = 60  # seconds; with a slower clock signals would come late
 SETTLE = timedelta(seconds=20)  # a live scan looks this far back, so finished candles are final
 DAILY_FINAL = time(15, 45)  # NSE's official close can come after 15:30
 EARLIER_DAYS = timedelta(days=10)  # daily candles before the listing date reveal a wrong date
-FOLLOWED_FOR = timedelta(days=30)  # calendar days; the strategy needs only 9 trading days
+# Calendar days. They must cover the strategy's LAST_BREAKOUT_DAY + SHOWN_DAYS +
+# report.MISSED_CLOSURES trading days: 72, which take up to 111 days with nse_holidays.csv.
+FOLLOWED_FOR = timedelta(days=115)
 
 INSTRUMENTS_FILE = "indmoney_instruments.csv"
 INSTRUMENTS_MAX_AGE = timedelta(hours=2)
 INSTRUMENTS_RETRY_AGE = timedelta(minutes=10)  # when a symbol is not in the saved list
-SERIES = ("EQ", "BE", "BZ")  # NSE mainboard shares, best first
 QUOTES_PER_CALL = 1000
 
 Fetch = Callable[[str, str], tuple[int, bytes]]
@@ -92,6 +95,15 @@ def read_token(path: Path = ENV_FILE) -> str:
     if not re.fullmatch(r"[\x21-\x7e]+", token):
         raise FeedDown(f"the access token in {path} has a space or an invalid character in it.")
     return token
+
+
+def _flat(row: dict) -> bool:
+    """True if a price stands for all four, as in a candle in which nothing traded."""
+    try:
+        prices = {Decimal(str(row[name])) for name in "ohlc"}
+        return len(prices) == 1 and min(prices) > 0
+    except (KeyError, InvalidOperation, TypeError):
+        return False
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -191,6 +203,7 @@ class IndmoneyFeed:
 
     label = "INDMONEY DATA"
     background = False  # True: its requests give way to a live scan
+    nse_files = 8  # NSE daily files that one feed may ask for
 
     def __init__(
         self,
@@ -199,8 +212,13 @@ class IndmoneyFeed:
         wall: datetime | None = None,
         fetch: Fetch = http_get,
         token: str | None = None,
+        nse_fetch: nse_daily.Fetch = http_get,  # called with the address only, so no token
     ) -> None:
         self.problems: list[str] = []
+        self.daily_notes: dict[str, str] = {}  # by symbol: daily candles from elsewhere
+        # By symbol: the starts of intraday candles in which nothing traded.
+        self.untraded: dict[str, set[tuple[Timeframe, datetime]]] = {}
+        self._nse = NseDaily(Path(data_dir) / nse_daily.FOLDER, nse_fetch, self.nse_files)
         self._now = now
         self._wall = wall or datetime.now(IST)
         self._fetch = fetch
@@ -304,14 +322,11 @@ class IndmoneyFeed:
                 break
         if not codes:
             return {}
-        body = self._get("/market/quotes/full", **{"scrip-codes": ",".join(codes)})
+        quotes = self._quotes(list(codes))
         try:
-            answer = json.loads(body, parse_float=Decimal)
-            if answer.get("status") != "success":
-                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
             caps = {}
             for code, symbol in codes.items():
-                value = (answer["data"].get(code) or {}).get("market_cap")
+                value = quotes[code].get("market_cap")
                 if value is None:
                     continue
                 if type(value) not in (int, Decimal) or value < 0:
@@ -319,8 +334,75 @@ class IndmoneyFeed:
                 if value:
                     caps[symbol] = Decimal(value)
             return caps
+        except (TypeError, AttributeError):
+            raise ValueError("INDmoney's answer was not in the documented format") from None
+
+    def _quotes(self, codes: list[str]) -> dict:
+        """The quote of each scrip code, {} where INDmoney has none."""
+        body = self._get("/market/quotes/full", **{"scrip-codes": ",".join(codes)})
+        try:
+            answer = json.loads(body, parse_float=Decimal)
+            if answer.get("status") != "success":
+                raise ValueError(f"INDmoney reported a failure: {_reason(body, self._token)}")
+            return {code: answer["data"].get(code) or {} for code in codes}
         except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
             raise ValueError("INDmoney's answer was not in the documented format") from None
+
+    def _quoted_candle(self, symbol: str) -> Candle:
+        """Today's daily candle from the quote, which has no date of its own."""
+        code = self._scrip_code(symbol)
+        quote = self._quotes([code])[code]
+        try:
+            prices = [quote[name] for name in ("day_open", "day_high", "day_low", "live_price")]
+        except (KeyError, TypeError):
+            prices = [None]
+        if any(type(price) not in (int, Decimal) for price in prices):
+            raise ValueError("it lacks a price of the day")
+        today = session_open(self._wall.date())
+        return make_candle(today, Timeframe.D1, *map(str, prices))
+
+    # Daily candles that INDmoney lacks
+
+    def add_missing_days(self, symbol: str, daily: list[Candle], days: set[date]) -> list[Candle]:
+        """`daily`, in order, with those of `days` that it lacks: from NSE's file, today's from the quote."""
+        have = {candle.start.date() for candle in daily}
+        official: list[Candle] = []
+        quoted: list[Candle] = []
+        failed: list[tuple[date, str]] = []
+        for day in sorted(days):
+            if day in have or session_close(day) > self._now:
+                continue
+            today = day == self._wall.date()
+            if today and self._wall.time() < DAILY_FINAL:
+                continue  # the official close is not known yet
+            try:
+                if today:
+                    quoted.append(self._quoted_candle(symbol))
+                else:
+                    official.append(self._nse.candle(symbol, day))
+            except ValueError as error:
+                source = "INDmoney's quote" if today else "NSE's daily file"
+                failed.append((day, f"{source}: {error}"))
+        if failed:
+            day, reason = failed[0]
+            self.problems.append(
+                f"{symbol}: {len(failed)} daily candle(s) that INDmoney lacks could not be "
+                f"replaced, first {day:%d %b %Y} ({reason})."
+            )
+        notes = []
+        if official:
+            notes.append(
+                f"Daily candles of {len(official)} day(s), first "
+                f"{official[0].start:%d %b %Y}, come from NSE's official daily file, "
+                "because INDmoney has none."
+            )
+        if quoted:
+            notes.append(
+                "Today's daily candle comes from INDmoney's quote, because its chart has none."
+            )
+        if notes:
+            self.daily_notes[symbol] = " ".join(notes)
+        return sorted(daily + official + quoted, key=lambda candle: candle.start)
 
     # Candles
 
@@ -340,16 +422,17 @@ class IndmoneyFeed:
         if listing > self._now.date():
             return []
 
-        code = self._scrip_code(company.symbol)
-        first_day = listing - EARLIER_DAYS if tf is Timeframe.D1 else listing
-        rows: list[dict] = []
-        start = datetime.combine(first_day, time(0), IST)
-        while start <= self._now:
-            end = min(start + WINDOWS[tf], self._now + timedelta(seconds=1))
-            rows += self._window(code, tf, start, end)
-            start = start + WINDOWS[tf]
-
-        candles = self._candles(company.symbol, tf, rows)
+        candles = self._candles(company.symbol, tf, self._rows(company, tf))
+        if tf is Timeframe.D1:
+            # A day on which the share traded must have a daily candle.
+            traded = {
+                c.start.date()
+                for other in (Timeframe.M15, Timeframe.H1)
+                for c in self.get_candles(company, other)
+            }
+            candles = self.add_missing_days(
+                company.symbol, candles, {day for day in traded if day >= listing}
+            )
         due = session_close(listing) + timedelta(minutes=15)
         if not candles and self._now >= due:
             self.problems.append(
@@ -357,6 +440,22 @@ class IndmoneyFeed:
                 "so a breakout on that chart cannot be seen."
             )
         return candles
+
+    def _rows(self, company: Company, tf: Timeframe) -> list[dict]:
+        """Every row of one chart from the listing on (daily: from a little before it)."""
+        code = self._scrip_code(company.symbol)
+        first_day = company.listing_date
+        if tf is Timeframe.D1:
+            first_day -= EARLIER_DAYS
+        return self._span(code, tf, first_day, self._now + timedelta(seconds=1))
+
+    def _span(self, code: str, tf: Timeframe, first_day: date, until: datetime) -> list[dict]:
+        rows: list[dict] = []
+        start = datetime.combine(first_day, time(0), IST)
+        while start < until:
+            rows += self._window(code, tf, start, min(start + WINDOWS[tf], until))
+            start = start + WINDOWS[tf]
+        return rows
 
     def _window(self, code: str, tf: Timeframe, start: datetime, end: datetime) -> list[dict]:
         body = self._get(
@@ -387,8 +486,12 @@ class IndmoneyFeed:
                     # A day's first candle carries the time of its first trade (09:38 after
                     # a listing auction), but still ends with its normal slot.
                     start -= (start - session_open(start.date())) % SLOTS[tf]
-                if not float(row["v"]):
-                    continue  # nothing traded, so its prices are not real
+                if not float(row["v"]):  # nothing traded, so its prices are not real
+                    # One flat price: the share was locked. Moving prices with no volume are a
+                    # fault of INDmoney, so those stay missing.
+                    if tf is not Timeframe.D1 and _flat(row):
+                        self.untraded.setdefault(symbol, set()).add((tf, start))
+                    continue
                 # While a candle forms its values can briefly disagree. Only its open is used.
                 names = "oooo" if candle_end(start, tf) > self._now else "ohlc"
                 candle = make_candle(start, tf, *(str(row[name]) for name in names))

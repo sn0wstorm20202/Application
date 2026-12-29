@@ -4,6 +4,7 @@ import socket
 
 import pytest
 
+from scanner import __main__ as cli
 from scanner import indmoney
 
 LOCAL = ("127.0.0.1", "localhost")
@@ -27,6 +28,10 @@ def stay_local(monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(socket, "getaddrinfo", guarded_resolve)
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    # The shipped history file would add real companies to a --live run; a test names its own.
+    history = tmp_path_factory.getbasetemp() / "no_history.csv"
+    history.write_text("symbol,name,listing_date,board,qib_subscription\n", "utf-8")
+    monkeypatch.setattr(cli, "HISTORY_FILE", history)
     monkeypatch.delenv(indmoney.TOKEN_NAME, raising=False)
     missing = tmp_path_factory.getbasetemp() / "no-token" / ".env"
     monkeypatch.setattr(indmoney.read_token, "__defaults__", (missing,))

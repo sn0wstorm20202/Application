@@ -14,7 +14,8 @@ import pytest
 
 from helpers import company
 from scanner import __main__ as cli
-from scanner import indmoney, ipos, report, web
+from scanner import indmoney, ipos, nse_daily, report, web
+from scanner.history import HistoryFeed
 from scanner.ipos import IpoBook
 from scanner.market import IST
 from test_ipos import NOW as PAGES_NOW
@@ -235,3 +236,22 @@ def test_old_data_is_styled_grey():
     selectors = {part.strip() for part in rule.split("*/")[-1].split(",")}
     assert {"body.down section", "body.down section *", "body.down .status *",
             ".stale", ".stale *"} <= selectors
+
+
+def test_the_token_never_goes_to_nse(tmp_path, monkeypatch):
+    monkeypatch.setenv(indmoney.TOKEN_NAME, "secret-token")
+    monkeypatch.setattr(nse_daily.clock, "sleep", lambda seconds: None)
+    sent = []
+
+    def answer(request, timeout):
+        sent.append((request.full_url, dict(request.header_items())))
+        raise OSError("stop")
+
+    monkeypatch.setattr(indmoney._opener, "open", answer)
+    now = datetime(2026, 12, 29, 16, 0, tzinfo=IST)
+    for number, make_feed in enumerate((indmoney.IndmoneyFeed, HistoryFeed)):
+        folder = tmp_path / str(number)
+        feed = make_feed(folder, now, token="secret-token")
+        feed.add_missing_days("TEST", [], {now.date() - timedelta(days=1)})
+    assert [headers for _, headers in sent] == [{"User-agent": "candle-scanner/1.0"}] * 2
+    assert all(url.startswith("https://nsearchives.nseindia.com/") for url, _ in sent)

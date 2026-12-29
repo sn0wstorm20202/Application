@@ -11,10 +11,19 @@ from pathlib import Path
 
 from scanner import ipo_breakout, ipos, web
 from scanner.backtest import Backtester
-from scanner.feed import SAMPLE_DIR, CsvFeed, FeedDown, load_companies, load_holidays
+from scanner.feed import (
+    HISTORY_FILE,
+    SAMPLE_DIR,
+    CsvFeed,
+    FeedDown,
+    load_companies,
+    load_holidays,
+)
+from scanner.history import LiveFeed
 from scanner.indmoney import SETTLE, IndmoneyFeed
 from scanner.market import IST, Company
 from scanner.report import (
+    STRATEGIES,
     Feed,
     Inputs,
     Scan,
@@ -26,6 +35,7 @@ from scanner.report import (
     match_lines,
     not_listed,
     scan,
+    still_followed,
     when,
 )
 
@@ -38,7 +48,8 @@ WEB_SECONDS = 60  # between scans for the page
 def make_feed(args: argparse.Namespace, now: datetime) -> Feed:
     """The only place a data source is chosen."""
     if args.live:
-        return IndmoneyFeed(args.data_dir, now)
+        # A replay keeps no candles: a file reaching beyond the replayed day counts as wrong.
+        return (IndmoneyFeed if args.as_of else LiveFeed)(args.data_dir, now)
     return CsvFeed(SAMPLE_DIR if args.sample else args.data_dir)
 
 
@@ -89,20 +100,31 @@ def read_inputs(args: argparse.Namespace, now: datetime) -> Inputs:
     listed = listed_companies(book, holidays, now)
     problems += book.problems + disagreements(typed, listed)
     if args.live:
-        problems += not_listed(book, typed, now)
-        companies += [c for c in listed if c.symbol not in typed and not excluded(c)]
+        # The IPO list starts some weeks before the first run, the history file fills the gap.
+        past, past_problems = load_companies(HISTORY_FILE, excluded)
+        past = still_followed(past, holidays, now)
+        found: dict[str, Company] = {c.symbol: c for c in listed if c.qib is not None}
+        for company in [*past, *listed]:
+            found.setdefault(company.symbol, company)
+        problems += past_problems + not_listed(book, set(typed) | set(found), now)
+        companies += [c for c in found.values() if c.symbol not in typed and not excluded(c)]
     return Inputs(companies, typed, holidays, book, problems)
 
 
 def take_scan(feed: Feed, inputs: Inputs, now: datetime) -> Scan:
-    matches, problems = scan(feed, inputs.companies, inputs.holidays, now)
+    ended: dict[tuple[str, str], str] = {}
+    matches, problems = scan(feed, inputs.companies, inputs.holidays, now, ended)
+    asked = inputs.companies
+    if hasattr(feed, "prepare"):  # a finished company must not be asked for here either
+        asked = [c for c in asked if not all((s.NAME, c.symbol) in ended for s in STRATEGIES)]
     return Scan(
         now,
         feed,
         matches,
         inputs.problems + problems,
-        market_open(feed, inputs.companies, inputs.holidays, now),
+        market_open(feed, asked, inputs.holidays, now),
         holiday_warning(inputs.holidays, now),
+        ended,
     )
 
 

@@ -128,13 +128,14 @@ def charts(symbol="TEST", after=(), without=()):
     daily_ = {d: d1(d, 1010, 1020, 1000, 1010) for d in days if d.weekday() < 5}
     daily_ |= {c.start.date(): c for c in after}
     hours = [h1(1, f"{hour}:15", 975, 980, 960, 975) for hour in range(10, 16)]
-    # Whole on its own up to day 8, but never above the high: no trade without the 15-minute chart.
+    # Whole up to day 11, but never above the high: no trade without the 15-minute chart.
     later = [h1(n, f"{hour:02}:15", 1000, 1000, 1000, 1000)
-             for n in range(2, 10) for hour in range(9, 16)]
+             for n in range(2, 12) for hour in range(9, 16)]
     return {
-        # The last one is for the second window of the 15-minute chart: an empty one is a hole.
-        (symbol, M15): [peak15(), *below(1, "09:30", 24), breakout15(), opening(2, "09:30", 1006),
-                        opening(6, "09:15", 1010)],
+        # The last one and the first are for the later windows of the 15-minute chart: an empty
+        # one is a hole.
+        (symbol, M15): [opening(11, "09:15", 1010), peak15(), *below(1, "09:30", 24), breakout15(),
+                        opening(2, "09:30", 1006), opening(6, "09:15", 1010)],
         (symbol, H1): [h1(1, "09:15", 990, 1000, 960, 975), *hours, *later],
         (symbol, D1): [d1(1, 990, 1000, 950, 970), d1(2, 995, 1012, 990, 1005),
                        *(c for d, c in daily_.items() if d not in map(day, without))],
@@ -156,6 +157,7 @@ def inputs(found=(), holidays=()):
 class Run:
     def __init__(self, tmp_path, api, rows=(), now=NOW):
         self.api, self.now = api, now
+        self.nse = lambda url: (404, b"")  # NSE's daily files; a test can replace it
         self.file = history_file(tmp_path, *rows)
         self.folder = tmp_path / "data"
         self.tester = self.new()
@@ -163,7 +165,8 @@ class Run:
     def new(self):
         return Backtester(
             self.folder, lambda: self.now, self.file,
-            lambda folder, now: HistoryFeed(folder, now, fetch=self.api, token=TOKEN))
+            lambda folder, now: HistoryFeed(
+                folder, now, fetch=self.api, token=TOKEN, nse_fetch=lambda url: self.nse(url)))
 
     def go(self, given=None):
         assert self.tester.start(1, given or inputs()) == ""
@@ -483,7 +486,7 @@ def test_a_note_only_without_the_15_minute_chart_is_shown(tmp_path, monkeypatch)
 def test_a_daily_chart_that_starts_late_is_named(tmp_path):
     """Review: an empty first window made a trade vanish without a word."""
     faulty = charts()
-    faulty[("TEST", D1)] = [c for c in faulty[("TEST", D1)] if c.start.date() > day(9)]
+    faulty[("TEST", D1)] = [c for c in faulty[("TEST", D1)] if c.start.date() > day(11)]
     state = right_on_the_next_run(tmp_path, faulty)
     assert "TEST: no daily candles." in rows_of(state, "DATA NOTES")["lines"]
 
@@ -547,12 +550,12 @@ def test_days_kept_while_the_clock_was_ahead_are_asked_for_again(tmp_path):
 
 
 def test_missing_days_while_holding_are_noted(tmp_path):
-    run = Run(tmp_path, FakeApi(charts(without=[10])))
+    run = Run(tmp_path, FakeApi(charts(without=[12])))
     state = run.go()
-    note = "1 daily candle(s) missing while held, first 15 Aug 2025. The exit may be wrong."
+    note = "1 daily candle(s) missing while held, first 19 Aug 2025. The exit may be wrong."
     assert rows_of(state, "TRADES")["rows"][0][-1] == note
     assert "Trades whose prices should be checked, see their notes: 1." in state["result"]["labels"]
-    assert rows_of(run.go(inputs(holidays=[day(10)])), "TRADES")["rows"][0][-1] == ""
+    assert rows_of(run.go(inputs(holidays=[day(12)])), "TRADES")["rows"][0][-1] == ""
 
 
 def test_missing_days_after_the_sale_do_not_matter(tmp_path):
@@ -779,14 +782,14 @@ def test_tables_of_several_trades(tmp_path):
 
 def test_a_holiday_of_the_inputs_does_not_count_as_a_day(tmp_path):
     found = {
-        ("TEST", M15): [*setup15(), breakout15(9), opening(9, "09:30", 1006)],
+        ("TEST", M15): [*setup15(), breakout15(11), opening(11, "09:30", 1006)],
         ("TEST", H1): [],
-        ("TEST", D1): [d1(n, 975, 980, 960, 975) if 1 < n < 9 else d1(n, 990, 1000, 950, 970)
-                       for n in (1, 2, 4, 5, 6, 7, 8)] + [d1(9, 995, 1012, 990, 1005)],
+        ("TEST", D1): [d1(n, 975, 980, 960, 975) if 1 < n < 11 else d1(n, 990, 1000, 950, 970)
+                       for n in (1, 2, 4, 5, 6, 7, 8, 9, 10)] + [d1(11, 995, 1012, 990, 1005)],
     }
     run = Run(tmp_path, FakeApi(found))
-    assert rows_of(run.go(), "TRADES")["rows"] == []  # 14 Aug is day 9
-    state = run.go(inputs(holidays=[day(3)]))  # 6 Aug was a holiday, so 14 Aug is day 8
+    assert rows_of(run.go(), "TRADES")["rows"] == []  # 18 Aug is day 11
+    state = run.go(inputs(holidays=[day(3)]))  # 6 Aug was a holiday, so 18 Aug is day 10
     assert rows_of(state, "TRADES")["title"] == "TRADES (1)"
 
 
@@ -795,7 +798,7 @@ def test_the_holidays_decide_how_far_intraday_candles_go(tmp_path):
     run.go(inputs(holidays=[day(3)]))
     ends = [int(re.search(r"end_time=(\d+)", url)[1]) // 1000
             for url in run.candle_urls() if "15minute" in url]
-    assert max(ends) == int(at(date(2025, 8, 16), "00:00").timestamp())  # day 9 is 15 Aug
+    assert max(ends) == int(at(date(2025, 8, 20), "00:00").timestamp())  # day 11 is 19 Aug
 
 
 def test_five_failures_in_a_row_stop_a_run_that_has_other_candles(tmp_path):
@@ -991,7 +994,7 @@ def test_a_run_over_midnight_keeps_the_day_it_started_on(tmp_path):
     "Third way", ((Decimal(10), Decimal(1)),), Decimal(5), Decimal(1), Decimal(10), None))])
 def test_a_second_strategy_with_its_own_exit_plans(tmp_path, monkeypatch, plans):
     second = SimpleNamespace(
-        NAME="Second Way", EXIT_PLANS=plans, LAST_SHOWN_DAY=9,
+        NAME="Second Way", EXIT_PLANS=plans, MAIN_WINDOW_LAST_DAY=8,
         is_excluded=ipo_breakout.is_excluded, find_match=ipo_breakout.find_match)
     monkeypatch.setattr(report, "STRATEGIES", [ipo_breakout, second])
     run = Run(tmp_path, FakeApi(charts()))
@@ -1093,7 +1096,10 @@ def test_the_labels(tmp_path):
     labels = Run(tmp_path, FakeApi(charts()), now=at(4, "12:00")).go()["result"]["labels"]
     assert "Returns are after 0.5% costs and before tax." in labels
     assert "Past results do not promise future ones." in labels
-    assert "Small sample: 1 trades." in labels and len(labels) == 6
+    assert "Small sample: 1 trades." in labels and len(labels) == 7
+    assert labels[0] == (
+        "Only breakouts in the main window, trading days 2 to 10, are counted. Later ones are "
+        "shown live, but not mixed in here.")
 
 
 def test_a_sold_trade_in_the_table_and_the_csv(tmp_path):
@@ -1208,3 +1214,137 @@ def test_what_fails_only_without_the_15_minute_chart_is_noted(tmp_path, monkeypa
         "TEST: left out without the 15-minute chart, KeyError: 'x'"]
     assert not (run.folder / "backtest" / "candles" / "TEST_1d.json").exists()  # ask again
     assert seen[0] == "Running since 12:00:00: calculating."
+
+
+# Daily candles that INDmoney lacks, and candles without trades
+
+
+def nse_of(candles):
+    """Stands in for NSE's site with the prices of these daily candles. Lists the days asked."""
+    by_day = {f"{c.start:%d%m%Y}": c for c in candles}
+    asked = []
+
+    def nse(url):
+        asked.append(url[-12:-4])
+        c = by_day.get(url[-12:-4])
+        if c is None:
+            return 404, b""
+        return 200, (
+            "SYMBOL,SERIES,DATE1,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,CLOSE_PRICE\n"
+            f"TEST,EQ,{c.start:%d-%b-%Y},{c.open},{c.high},{c.low},{c.close}\n").encode()
+
+    return nse, asked
+
+
+def test_without_a_daily_chart_the_trade_is_followed_with_nse_candles(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    normal = rows_of(Run(tmp_path / "a", FakeApi(charts())).go(), "TRADES")["rows"]
+    found = charts()
+    nse, asked = nse_of(found[("TEST", D1)])
+    found[("TEST", D1)] = []
+    run = Run(tmp_path / "b", FakeApi(found))
+    run.nse = nse
+    state = run.go()
+    assert rows_of(state, "TRADES")["rows"] == normal  # no note about the buy or a gap
+    assert len(asked) == 20 and asked[-1] == "29082025"  # every day, far beyond the window
+    assert rows_of(state, "DATA NOTES")["lines"] == [
+        "TEST: Daily candles of 20 day(s), first 04 Aug 2025, come from NSE's official daily "
+        "file, because INDmoney has none."]
+    assert (run.folder / "backtest" / "nse_daily" / "2025-08-29.csv").exists()
+
+
+def test_a_later_gap_in_indmoneys_daily_chart_is_left(tmp_path):
+    nse, asked = nse_of(charts()[("TEST", D1)])
+    run = Run(tmp_path, FakeApi(charts(without=(12,))))
+    run.nse = nse
+    note = rows_of(run.go(), "TRADES")["rows"][0][-1]
+    assert asked == [] and note.startswith("1 daily candle(s) missing while held")
+
+
+def test_one_run_asks_nse_for_at_most_60_files(tmp_path):
+    asked = []
+    made = HistoryFeed(
+        tmp_path, NOW, fetch=FakeApi(charts()), token=TOKEN,
+        nse_fetch=lambda url: asked.append(url) or (500 if len(asked) > 99 else 404, b""))
+    days = {date(2025, 1, 1) + timedelta(days=i) for i in range(70)}
+    assert made.add_missing_days("TEST", [], days) == [] and len(asked) == 60
+
+
+class Locked(FakeApi):
+    """Also sends a row without volume at `start` on one intraday chart."""
+
+    start = None
+    chart = "15minute"
+
+    def __call__(self, url, token):
+        status, body = super().__call__(url, token)
+        if self.chart in url:
+            answer = json.loads(body)
+            found = answer["data"]["NSE_1"]
+            since = int(re.search(r"start_time=(\d+)", url)[1]) / 1000
+            until = int(re.search(r"end_time=(\d+)", url)[1]) / 1000
+            if since <= self.start.timestamp() < until:
+                found["candles"] = (found["candles"] or []) + [
+                    {"ts": int(self.start.timestamp()), "o": 1001, "h": 1001, "l": 1001,
+                     "c": 1001, "v": 0}]
+            body = json.dumps(answer).encode()
+        return status, body
+
+
+def test_the_buy_price_never_comes_from_a_row_without_volume(tmp_path):
+    found = charts()
+    del found[("TEST", M15)][-2]  # the candle at 09:30, after the breakout
+    api = Locked(found)
+    api.start = at(2, "09:30")
+    state = Run(tmp_path, api).go()
+    assert rows_of(state, "TRADES")["rows"] == []
+    assert rows_of(state, "NOT TESTED")["lines"] == [
+        "TEST: entry price unknown, no candle for 05 Aug 2025 09:30"]
+
+
+def test_a_locked_candle_is_no_data_note_and_nothing_is_fetched_again(tmp_path):
+    found = charts()
+    found[("TEST", M15)] = [c for c in found[("TEST", M15)] if c.start != at(1, "11:00")]
+    api = Locked(found)
+    api.start = at(1, "11:00")
+    run = Run(tmp_path, api)
+    state = run.go()
+    assert rows_of(state, "TRADES")["title"] == "TRADES (1)"
+    assert not any(t["title"].startswith("DATA NOTES") for t in state["result"]["lists"])
+    asked = len(run.candle_urls())
+    run.go()
+    assert len(run.candle_urls()) == asked
+
+
+def test_a_locked_hour_is_no_data_note_without_the_15_minute_chart_either(tmp_path):
+    found = charts()
+    found[("TEST", H1)] = [c for c in found[("TEST", H1)] if c.start != at(1, "12:15")]
+    api = Locked(found)
+    api.start, api.chart = at(1, "12:15"), "60minute"
+    state = Run(tmp_path, api).go()
+    assert not any(t["title"].startswith("DATA NOTES") for t in state["result"]["lists"])
+
+
+@pytest.mark.parametrize("change", ["window", "costs", "exits", "old file"])
+def test_a_result_made_with_other_rules_is_not_shown(tmp_path, monkeypatch, change):
+    """Review: after the window had changed, the page showed the old figures as current."""
+    run = Run(tmp_path, FakeApi(charts()))
+    run.go()
+    assert run.new().state(True)[0]["result"] is not None
+    if change == "window":
+        monkeypatch.setattr(ipo_breakout, "MAIN_WINDOW_LAST_DAY", 8)
+    elif change == "costs":
+        monkeypatch.setattr(backtest, "COSTS_PCT", Decimal("0.4"))
+    elif change == "exits":
+        monkeypatch.setattr(ipo_breakout, "EXIT_PLANS", ipo_breakout.EXIT_PLANS[:1])
+    else:
+        path = run.folder / "backtest" / "ipo-breakout.json"
+        saved = history.load(path)
+        del saved["rules"]
+        history.save(path, saved)
+    run.tester = run.new()
+    state = run.tester.state(True)[0]
+    assert state["result"] is None and run.tester.csv(1) is None and state["can_run"]
+    assert state["error"] == "The saved result was made with earlier rules. Run it again."
+    assert run.go()["error"] is None

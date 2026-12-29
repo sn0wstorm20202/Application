@@ -14,7 +14,9 @@ from scanner import __main__ as cli
 from scanner import ipo_breakout, report, web
 from scanner.backtest import Backtester
 from scanner.history import HistoryFeed
-from test_backtest import NOW, TOKEN, charts, history_file, inputs, no_waiting  # noqa: F401
+from test_backtest import (  # noqa: F401
+    NOW, TOKEN, charts, history_file, inputs, no_waiting,
+)
 from test_indmoney import FakeApi
 from test_web import serve  # noqa: F401  (a fixture)
 
@@ -105,7 +107,7 @@ def test_sample_mode_never_fetches():
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed to run the page script")
 def test_the_two_views(tmp_path, monkeypatch):
     second = SimpleNamespace(
-        NAME="Second", QIB_MUST_EXCEED=1, LAST_BREAKOUT_DAY=8, LAST_SHOWN_DAY=9,
+        NAME="Second", QIB_MUST_EXCEED=1, LAST_BREAKOUT_DAY=8, SHOWN_DAYS=1,
         is_excluded=lambda who: False, find_match=lambda *args: (None, []))
     monkeypatch.setattr(report, "STRATEGIES", [ipo_breakout, second])
     made = make_tester(tmp_path, FakeApi(charts()))
@@ -169,7 +171,7 @@ def test_another_name_for_this_computer_cannot_start_a_run(tmp_path, serve):  # 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed to run the page script")
 def test_what_the_backtest_view_shows_and_redraws(monkeypatch):
     second = SimpleNamespace(
-        NAME="Second", QIB_MUST_EXCEED=1, LAST_BREAKOUT_DAY=8, LAST_SHOWN_DAY=9,
+        NAME="Second", QIB_MUST_EXCEED=1, LAST_BREAKOUT_DAY=8, SHOWN_DAYS=1,
         is_excluded=lambda who: False, find_match=lambda *args: (None, []))
     monkeypatch.setattr(report, "STRATEGIES", [ipo_breakout, second])
     args = cli.parse_args(["--sample", "--web"])

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import ModuleType
 
 from scanner import ipo_breakout, ipos
 from scanner.feed import CsvFeed, FeedDown
-from scanner.indmoney import IndmoneyFeed
+from scanner.indmoney import DAILY_FINAL, IndmoneyFeed
 from scanner.ipos import Ipo, IpoBook
 from scanner.market import (
     Company,
@@ -22,14 +22,16 @@ from scanner.market import (
     session_open,
 )
 
-# Each strategy is a module with NAME, QIB_MUST_EXCEED, LAST_BREAKOUT_DAY, LAST_SHOWN_DAY,
-# is_excluded(company) and find_match(...). EXIT_PLANS (market.ExitPlan) is optional: without it
-# there is no backtest.
+# Each strategy is a module with NAME, QIB_MUST_EXCEED, LAST_BREAKOUT_DAY, SHOWN_DAYS,
+# is_excluded(company) and find_match(...). Optional: ended(...), why a company is of no more
+# interest; window_label(day), needed if its matches have a breakout_day; and EXIT_PLANS
+# (market.ExitPlan) with MAIN_WINDOW_LAST_DAY, without which there is no backtest.
 STRATEGIES = [ipo_breakout]
 
 CHART_NAMES = {Timeframe.M15: "15-minute", Timeframe.H1: "1-hour", Timeframe.D1: "daily"}
 MISSED_CLOSURES = 3  # trading days of slack for a closure missing from nse_holidays.csv
 SAME_QIB = Decimal("0.01")
+MISSING_DAILY_NOTE = "A daily candle is missing, so this result can still change."
 TONES = {
     State.SIGNAL: "signal",
     State.BREAKOUT_CLOSED: "wait",
@@ -61,15 +63,67 @@ class Scan:
     problems: list[str]  # Inputs.problems and the lines from scan()
     market_open: bool
     warning: str  # holiday_warning
+    # Why a company is finished, by strategy name and symbol.
+    ended: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def excluded(company: Company) -> bool:
     return all(strategy.is_excluded(company) for strategy in STRATEGIES)
 
 
+def _not_finished(
+    feed: Feed, companies: list[Company], holidays: set[date], now: datetime,
+    ended: dict[tuple[str, str], str],
+) -> list[Company]:
+    """Those that must be asked for. The others are judged on the kept candles alone."""
+    kept = {company.symbol: feed.kept(company) for company in companies}
+    calendar = TradingCalendar(
+        holidays, {c.start.date() for raw in kept.values() for chart in raw.values() for c in chart}
+    )
+    wanted = []
+    for company in companies:
+        try:
+            hidden = feed.untraded.get(company.symbol, frozenset())
+            candles = build_candle_set(kept[company.symbol], now, hidden)
+            texts = {
+                (strategy.NAME, company.symbol):
+                    strategy.ended(company, candles, calendar, now, hidden, sure=True)
+                for strategy in STRATEGIES
+                if not strategy.is_excluded(company)
+            }
+        except Exception:
+            texts = {}  # the scan itself will say what is wrong
+        if texts and all(texts.values()):
+            ended.update(texts)
+        else:
+            wanted.append(company)
+    return wanted
+
+
+def _lacks_a_daily_candle(
+    company: Company, daily: list, calendar: TradingCalendar, now: datetime
+) -> bool:
+    """True if a finished trading day since the listing has no daily candle."""
+    dates = {candle.start.date() for candle in daily}
+    day = company.listing_date
+    last = now.date() if now.time() >= DAILY_FINAL else now.date() - timedelta(days=1)
+    while day <= last:
+        if day not in dates and calendar.is_trading_day(day):
+            return True
+        day += timedelta(days=1)
+    return False
+
+
 def scan(
-    feed: Feed, companies: list[Company], holidays: set[date], now: datetime
+    feed: Feed, companies: list[Company], holidays: set[date], now: datetime,
+    ended: dict[tuple[str, str], str] | None = None,
 ) -> tuple[list[Match], list[str]]:
+    """(matches, problem lines). Why a company is finished is put into `ended`."""
+    ended = {} if ended is None else ended
+    # A feed that keeps candles is told first which companies need requests at all.
+    if hasattr(feed, "prepare"):
+        companies = _not_finished(feed, companies, holidays, now, ended)
+        feed.prepare(companies)
     matches: list[Match] = []
     problems: list[str] = []
 
@@ -88,20 +142,66 @@ def scan(
     calendar = TradingCalendar(
         holidays, {c.start.date() for _, raw in loaded for chart in raw.values() for c in chart}
     )
+    # A data source may leave both out.
+    untraded = getattr(feed, "untraded", {})
+    daily_notes = getattr(feed, "daily_notes", {})
 
     for company, raw in loaded:
         try:
-            candles = build_candle_set(raw, now)
+            hidden = untraded.get(company.symbol, frozenset())
+            candles = build_candle_set(raw, now, hidden)
+            doubted = False
             for strategy in STRATEGIES:
-                match, found = strategy.find_match(company, candles, calendar, now)
+                match, found = strategy.find_match(company, candles, calendar, now, hidden)
                 problems.extend(found)
+                doubted = doubted or bool(found)
                 if match is not None:
+                    if company.symbol in daily_notes:
+                        match.notes.append(daily_notes[company.symbol])
+                    # Only a live feed has two sources of daily candles to lack one.
+                    if hasattr(feed, "add_missing_days") and _lacks_a_daily_candle(
+                        company, candles[Timeframe.D1], calendar, now
+                    ):
+                        match.notes.append(MISSING_DAILY_NOTE)
+                        doubted = True
+                    if hasattr(feed, "add_missing_days") and hasattr(
+                        strategy, "missing_since_breakout"
+                    ):
+                        later = strategy.missing_since_breakout(
+                            match, candles, calendar, now, hidden
+                        )
+                        problems.extend(later)
+                        doubted = doubted or bool(later)
                     matches.append(match)
+                elif hasattr(strategy, "ended"):
+                    text = strategy.ended(company, candles, calendar, now, hidden)
+                    if text and hasattr(feed, "add_missing_days") and not strategy.ended(
+                        company, candles, calendar, now, hidden, sure=True
+                    ):
+                        # One lost candle can make up a breakout that hides the real one.
+                        problems.append(
+                            f"{company.symbol}: {text}, but candles before it are missing or do "
+                            "not fit together, so a later breakout may be hidden."
+                        )
+                        doubted = True
+                    elif text:
+                        ended[strategy.NAME, company.symbol] = text
+            if hasattr(feed, "doubt"):
+                about = f"{company.symbol}: "
+                if doubted or any(
+                    line.startswith(about) and "were damaged" not in line for line in feed.problems
+                ):
+                    feed.doubt(company.symbol)
         except Exception as error:
             failed(company, error)
 
     order = list(State)
-    matches.sort(key=lambda m: (order.index(m.state), m.company.symbol))
+    matches.sort(key=lambda m: (
+        order.index(m.state),
+        # Those waiting for a breakout: the nearest to the high first.
+        m.below_high_pct if m.state is State.SETUP_FORMED else 0,
+        m.company.symbol,
+    ))
     return matches, feed.problems + problems
 
 
@@ -140,6 +240,9 @@ def match_lines(match: Match, sample: bool) -> list[str]:
     notes = [f"  Note: {note}" for note in match.notes]
     if match.state is State.SETUP_FORMED:
         lines += [
+            f"  Last price {money(match.last_price)} at {when(match.last_price_at)} IST, "
+            f"{abs(match.below_high_pct)}% {'above' if match.below_high_pct < 0 else 'below'} "
+            "the listing-day high",
             f"  Setup completed {when(match.setup_done_at)} IST on the "
             f"{CHART_NAMES[match.setup_timeframe]} chart",
             f"  Deepest fall {match.deepest_fall_pct}% below the listing-day high",
@@ -148,6 +251,10 @@ def match_lines(match: Match, sample: bool) -> list[str]:
         ]
         return lines + notes
 
+    lines.append(
+        f"  Breakout on trading day {match.breakout_day}: "
+        f"{ipo_breakout.window_label(match.breakout_day)[0]}"
+    )
     for b in match.breakouts:
         mark = "FIRST" if b.end == match.breakouts[0].end else ""
         lines.append(
@@ -191,7 +298,8 @@ def match_lines(match: Match, sample: bool) -> list[str]:
         f"  Longer hold: sell one third at +{ipo_breakout.FIRST_TARGET_PCT}% ({first}). "
         f"Sell the rest at the next open after a daily close "
         f"{ipo_breakout.LONG_TRAIL_PCT}% below the highest daily high.",
-        f"  This app does not follow the trade after day {ipo_breakout.LAST_SHOWN_DAY}.",
+        "  This app does not follow the trade after you buy. It is shown until "
+        f"{match.shown_until:%d %b %Y} ({ipo_breakout.SHOWN_DAYS} trading days after the breakout).",
     ]
     return lines
 
@@ -219,11 +327,35 @@ def _company(ipo: Ipo) -> Company:
     )
 
 
+def is_sme(ipo: Ipo, typed: dict[str, Company]) -> bool:
+    """True for an SME share, by its companies.csv row if that names a board."""
+    row = typed.get(symbol_of(ipo)) if symbol_of(ipo) else None
+    return ((row and row.board) or ipo.board) == "sme"
+
+
+def _days_followed() -> int:
+    """Trading days from the listing day for which a strategy may still show a company."""
+    longest = max(s.LAST_BREAKOUT_DAY + s.SHOWN_DAYS for s in STRATEGIES)
+    return longest + MISSED_CLOSURES
+
+
+def still_followed(companies: list[Company], holidays: set[date], now: datetime) -> list[Company]:
+    """Those of a list of past listings that a strategy may still show."""
+    today = now.date()
+    calendar = TradingCalendar(holidays, set())
+    return [
+        company for company in companies
+        if company.listing_date
+        and company.listing_date <= today
+        and calendar.day_number(company.listing_date, today) <= _days_followed()
+    ]
+
+
 def listed_companies(book: IpoBook, holidays: set[date], now: datetime) -> list[Company]:
     """New mainboard listings from the IPO list that a strategy may still show."""
     today = now.date()
     calendar = TradingCalendar(holidays, set())
-    days = max(strategy.LAST_SHOWN_DAY for strategy in STRATEGIES) + MISSED_CLOSURES
+    days = _days_followed()
     companies: dict[str, Company] = {}
     for ipo in book.ipos:
         if (
@@ -238,7 +370,7 @@ def listed_companies(book: IpoBook, holidays: set[date], now: datetime) -> list[
     return list(companies.values())
 
 
-def not_listed(book: IpoBook, typed: dict[str, Company], now: datetime) -> list[str]:
+def not_listed(book: IpoBook, known: set[str], now: datetime) -> list[str]:
     """A line for each IPO that may pass and should trade by now, but is not in NSE's list."""
     today = now.date()
     return [
@@ -250,7 +382,7 @@ def not_listed(book: IpoBook, typed: dict[str, Company], now: datetime) -> list[
         if ipos.awaits_listing(ipo, today)
         and ipos.listing_due(ipo) < today
         and not excluded(_company(ipo))
-        and symbol_of(ipo) not in typed
+        and symbol_of(ipo) not in known  # scanned all the same
     ]
 
 
@@ -287,7 +419,12 @@ def strategy_view(
     strategy: ModuleType, ipo: Ipo, inputs: Inputs, scan: Scan | None, now: datetime
 ) -> tuple[str, str]:
     """(text, tone): how this strategy sees this IPO. The first rule that fits wins."""
-    company = inputs.typed.get(symbol_of(ipo)) or _company(ipo)
+    symbol = symbol_of(ipo)
+    company = (  # the row that is scanned, else what the IPO list says
+        inputs.typed.get(symbol)
+        or next((c for c in inputs.companies if symbol and c.symbol == symbol), None)
+        or _company(ipo)
+    )
     today = now.date()
     stage = ipos.stage(ipo, today)
     calendar = TradingCalendar(inputs.holidays, set())
@@ -296,8 +433,6 @@ def strategy_view(
 
     if ipos.is_trust(ipo):
         return "Not a share (InvIT or REIT)", "out"
-    if company.board == "sme" and strategy.is_excluded(company):
-        return "SME, not used by this strategy", "out"
     if company.board is None:
         return "Not checked, board unknown", "warn"
     if stage == "upcoming":
@@ -320,13 +455,20 @@ def strategy_view(
         return "QIB passes, not listed yet", "watch"
     if listing == today and now < session_close(today):
         return "Listing day, checked after the close", "watch"
-    if now > session_close(calendar.nth_day(listing, strategy.LAST_SHOWN_DAY)):
-        return "Window over", "out"
+    if scan:
+        for match in scan.matches:
+            if match.company.symbol == company.symbol and match.strategy == strategy.NAME:
+                text = match.state.value
+                if match.breakout_day:
+                    text += f", {strategy.window_label(match.breakout_day)[0].split(':')[0]}"
+                return text, TONES[match.state]
+        if (strategy.NAME, company.symbol) in scan.ended:
+            return scan.ended[strategy.NAME, company.symbol], "out"
+    last_day = strategy.LAST_BREAKOUT_DAY + strategy.SHOWN_DAYS
+    if now > session_close(calendar.nth_day(listing, last_day)):
+        return f"Past day {last_day}, no longer shown", "out"
     if scan is None or all(c.symbol != company.symbol for c in inputs.companies):
         return "Not scanned", "warn"
-    for match in scan.matches:
-        if match.company.symbol == company.symbol and match.strategy == strategy.NAME:
-            return match.state.value, TONES[match.state]
     if unchecked(company.symbol, scan.problems):
         return "Not checked, see data problems", "warn"
     day = calendar.day_number(listing, today)
@@ -334,6 +476,4 @@ def strategy_view(
     about = (f"{company.symbol}: ", *(f"{company.symbol}_{tf.value}.csv " for tf in Timeframe))
     if any(line.startswith(about) for line in scan.problems):
         return f"Watching, day {day}. See data problems", "warn"
-    if now >= session_close(calendar.nth_day(listing, strategy.LAST_BREAKOUT_DAY)):
-        return "No breakout in time", "out"
     return f"Watching, day {day}", "watch"

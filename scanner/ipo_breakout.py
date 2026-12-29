@@ -35,8 +35,10 @@ SETUP_FALL_PCT = Decimal("3")
 SETUP_MIN_INTRADAY = timedelta(minutes=120)
 SETUP_MIN_DAILY_CANDLES = 1
 FIRST_BREAKOUT_DAY = 2
-LAST_BREAKOUT_DAY = 8
-LAST_SHOWN_DAY = 9
+MAIN_WINDOW_LAST_DAY = 10  # the backtest counts no later breakout
+LATE_LAST_DAY = 20  # for the label only
+LAST_BREAKOUT_DAY = 60
+SHOWN_DAYS = 9  # trading days after the breakout's day, for which a result is shown
 MAX_ENTRY_ABOVE_PCT = Decimal("12")
 STOP_BELOW_PCT = Decimal("10")
 RAISE_TRIGGER_PCT = Decimal("20")
@@ -80,6 +82,15 @@ def _round(value: Decimal) -> Decimal:
 def _above(value: Decimal, pct: Decimal) -> Decimal:
     """value raised by pct per cent (lowered if pct is negative), unrounded."""
     return value * (100 + pct) / 100
+
+
+def window_label(day: int) -> tuple[str, str]:
+    """(text, tone) for a breakout on this trading day."""
+    if day <= MAIN_WINDOW_LAST_DAY:
+        return "MAIN WINDOW", "signal"
+    if day <= LATE_LAST_DAY:
+        return "LATE: weak for the shorter hold", "wait"
+    return "VERY LATE: few past trades", "warn"
 
 
 def is_excluded(company: Company) -> bool:
@@ -143,11 +154,11 @@ def _read_chart(
     high: Decimal,
     listing: date,
     calendar: TradingCalendar,
-) -> tuple[datetime | None, Breakout | None]:
-    """(setup completed at, breakout) for one chart, in the order it was backtested.
+) -> tuple[datetime | None, Breakout | None, bool]:
+    """(setup completed at, breakout, finished) for one chart, in the order it was backtested.
 
     The first close above the high decides the chart. If the setup was not
-    ready by then, the chart is finished and returns (None, None).
+    ready by then, the chart is finished and returns (None, None, True).
     """
     fall_line = _above(high, -SETUP_FALL_PCT)
     # A 1-hour candle counts 60 minutes, including the short 15:15 one.
@@ -156,8 +167,10 @@ def _read_chart(
     seen = 0
     lowest: Decimal | None = None
     done_at: datetime | None = None
+    days: dict[date, int] = {}  # counted once for each date: a chart can have 1,500 candles
     for c in _search_range(candles, tf, listing):
-        day = calendar.day_number(listing, c.start.date())
+        on = c.start.date()
+        day = days.get(on) or days.setdefault(on, calendar.day_number(listing, on))
         if day > LAST_BREAKOUT_DAY:
             break
         minutes += minutes_each
@@ -169,9 +182,9 @@ def _read_chart(
         if c.close_known and c.close > high and day >= FIRST_BREAKOUT_DAY:
             # The breakout candle's own low does not count towards the 3% fall.
             if not long_enough or lowest is None or lowest > fall_line:
-                return None, None
+                return None, None, True
             if c.close > c.open and c.open_known:  # green, and its real open is known
-                return done_at or c.start, Breakout(tf, c.start, c.end, c.open, c.close)
+                return done_at or c.start, Breakout(tf, c.start, c.end, c.open, c.close), False
         seen += 1
         lowest = c.low if lowest is None else min(lowest, c.low)
         if tf is Timeframe.D1:
@@ -180,11 +193,15 @@ def _read_chart(
             ready = timedelta(minutes=minutes + minutes_each) >= SETUP_MIN_INTRADAY
         if done_at is None and ready and lowest <= fall_line:
             done_at = c.end
-    return done_at, None
+    return done_at, None, False
 
 
 def _candles_missing(
-    candles: list[Candle], trigger: Breakout, listing: date, calendar: TradingCalendar
+    candles: list[Candle],
+    trigger: Breakout,
+    listing: date,
+    calendar: TradingCalendar,
+    untraded: set[tuple[Timeframe, datetime]],
 ) -> bool:
     """True if the trigger chart has a hole between the start of the search and the breakout."""
     tf = trigger.timeframe
@@ -194,9 +211,9 @@ def _candles_missing(
     by_start = {c.start: c for c in candles}
     day = listing
     while day <= trigger.start.date():
-        if calendar.is_trading_day(day):
+        if calendar.is_regular_day(day):  # nobody knows how long a special session lasted
             for start in session_starts(day, tf):
-                if after < start <= trigger.start:
+                if after < start <= trigger.start and (tf, start) not in untraded:
                     candle = by_start.get(start)
                     if candle is None or candle.parts_missing:
                         return True
@@ -217,12 +234,22 @@ def _wrong_listing_date(symbol: str, listing: date, candles: CandleSet) -> list[
 
 
 def _holes(
-    symbol: str, listing: date, candles: CandleSet, calendar: TradingCalendar, until: datetime
+    symbol: str,
+    listing: date,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    until: datetime,
+    untraded: set[tuple[Timeframe, datetime]],
+    breakout_end: datetime | None = None,
 ) -> list[str]:
     """A line for each supplied chart with candles missing up to `until`.
 
+    With `breakout_end` only those after the breakout: they cannot change it, but they can hide
+    the entry or a stop that was hit.
+
     A hole on any chart can hide an earlier breakout, not only one on the trigger chart.
-    Days without a single candle on any chart are reported by _data_problems.
+    Days without a single candle on any chart are reported by _data_problems. Special sessions
+    are left out, because nobody knows how long they lasted.
     """
     dates = sorted({c.start.date() for chart in candles.values() for c in chart})
     problems = []
@@ -233,17 +260,35 @@ def _holes(
         missing = [
             start
             for day in dates
-            if day >= listing and calendar.is_trading_day(day)
+            if day >= listing and calendar.is_regular_day(day)
             for start in session_starts(day, tf)
-            if start not in whole and candle_end(start, tf) <= until
+            if start not in whole and (tf, start) not in untraded and candle_end(start, tf) <= until
             and (day > listing or candle_end(start, tf).time() > LISTING_TRADE_START)
+            and (breakout_end is None or start >= breakout_end)
         ]
         if missing:
+            where, risk = (
+                ("", "An earlier breakout may be hidden.") if breakout_end is None
+                else (" after the breakout", "A stop that was hit may not be shown.")
+            )
             problems.append(
-                f"{symbol}: {len(missing)} candle(s) missing in the {tf.value} data, first "
-                f"{missing[0]:%d %b %Y %H:%M}. An earlier breakout may be hidden."
+                f"{symbol}: {len(missing)} candle(s) missing in the {tf.value} data{where}, first "
+                f"{missing[0]:%d %b %Y %H:%M}. {risk}"
             )
     return problems
+
+
+def missing_since_breakout(
+    match: Match, candles: CandleSet, calendar: TradingCalendar, now: datetime,
+    untraded: set[tuple[Timeframe, datetime]] = frozenset(),
+) -> list[str]:
+    """For the live scan: a line for each chart with candles missing after the breakout."""
+    if not match.breakouts:
+        return []
+    return _holes(
+        match.company.symbol, match.company.listing_date, candles, calendar, now - LATE_FEED,
+        untraded, match.breakouts[0].end,
+    )
 
 
 def _empty_days(
@@ -261,18 +306,23 @@ def _empty_days(
 
 
 def _days_in_doubt(
-    symbol: str, listing: date, candles: CandleSet, calendar: TradingCalendar, now: datetime
+    symbol: str,
+    listing: date,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    now: datetime,
+    last_shown: int,
 ) -> list[str]:
-    """After day 9: its empty days, for as long as day 9 may not really be over.
+    """After trading day `last_shown`: the empty days, while that day may not really be over.
 
-    A closure missing from nse_holidays.csv makes day 9 end a day too early, which would
+    A closure missing from nse_holidays.csv makes it end a day too early, which would
     hide a signal on its buying day.
     """
     dates = [c.start.date() for chart in candles.values() for c in chart]
     if not dates:
         return []
     lines = _empty_days(symbol, listing, candles, calendar, max(dates))
-    real_last = calendar.nth_day(listing, LAST_SHOWN_DAY + len(lines))
+    real_last = calendar.nth_day(listing, last_shown + len(lines))
     return lines if now <= session_close(real_last) else []
 
 
@@ -379,13 +429,45 @@ def _data_problems(
 
 
 def find_match(
-    company: Company, candles: CandleSet, calendar: TradingCalendar, now: datetime
+    company: Company,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    now: datetime,
+    untraded: set[tuple[Timeframe, datetime]] = frozenset(),
 ) -> tuple[Match | None, list[str]]:
+    match, problems, _, _ = _judge(company, candles, calendar, now, untraded)
+    return match, problems
+
+
+def ended(
+    company: Company,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    now: datetime,
+    untraded: set[tuple[Timeframe, datetime]] = frozenset(),
+    sure: bool = False,
+) -> str:
+    """Why this company is of no more interest, or "" while it still is.
+
+    With `sure`, also "" if other candles could change that: the live scan then asks for them.
+    """
+    _, _, text, sound = _judge(company, candles, calendar, now, untraded)
+    return text if sound or not sure else ""
+
+
+def _judge(
+    company: Company,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    now: datetime,
+    untraded: set[tuple[Timeframe, datetime]],
+) -> tuple[Match | None, list[str], str, bool]:
+    """(match, problems, why it is finished or "", whether that can be relied on)."""
     symbol = company.symbol
     listing = company.listing_date
 
     if is_excluded(company):
-        return None, []
+        return None, [], "", True
 
     missing = [
         label
@@ -397,39 +479,50 @@ def find_match(
         if value is None
     ]
     if missing:
-        return None, [f"{symbol}: not checked, missing or invalid {', '.join(missing)}."]
+        line = f"{symbol}: not checked, missing or invalid {', '.join(missing)}."
+        return None, [line], "", True
     if not calendar.is_trading_day(listing):
-        return None, [
-            f"{symbol}: not checked, listing date {listing:%d %b %Y} is not a trading day."
-        ]
+        line = f"{symbol}: not checked, listing date {listing:%d %b %Y} is not a trading day."
+        return None, [line], "", True
 
     wrong_date = _wrong_listing_date(symbol, listing, candles)
     if wrong_date:
-        return None, wrong_date  # the high, and so every price, would be from the wrong day
+        return None, wrong_date, "", True  # the high, so every price, would be from the wrong day
     if now < session_close(listing):
-        return None, []
-    if now > session_close(calendar.nth_day(listing, LAST_SHOWN_DAY)):
-        return None, _days_in_doubt(symbol, listing, candles, calendar, now)
+        return None, [], "", True
+    # After the last day on which anything of this company can be shown.
+    last_day = LAST_BREAKOUT_DAY + SHOWN_DAYS
+    past_last = now > session_close(calendar.nth_day(listing, last_day))
+    over_text = f"Past day {last_day}, no longer shown"
 
     high, notes = _listing_day_high(candles, listing)
     if high is None:
+        if past_last:
+            doubt = _days_in_doubt(symbol, listing, candles, calendar, now, last_day)
+            return None, doubt, "" if doubt else over_text, True
         return None, [
             f"{symbol}: not checked, candles are missing on the listing day {listing:%d %b %Y}, "
             "so its high is not certain. Add the daily candle."
-        ]
+        ], "", True
     supplied = candles
     candles = _without_auction_noise(candles, listing)
 
-    data_through = max(c.end for chart in candles.values() for c in chart if c.complete)
+    data_through = max(
+        [c.end for chart in candles.values() for c in chart if c.complete]
+        # A share that is locked at its circuit has no trades, but its data is not behind.
+        + [end for tf, start in untraded if (end := candle_end(start, tf)) <= now]
+    )
     problems = _data_problems(symbol, listing, candles, data_through, calendar, now)
-    problems += _doubtful_high(symbol, listing, supplied, high)
+    faults = _doubtful_high(symbol, listing, supplied, high)  # they can change what was found
 
     ranges: dict[Timeframe, list[Candle]] = {}
     setups: dict[Timeframe, datetime] = {}
     breakouts: list[Breakout] = []
+    closed_early = 0
     for tf in Timeframe:
         ranges[tf] = _search_range(candles[tf], tf, listing)
-        done_at, breakout = _read_chart(candles[tf], tf, high, listing, calendar)
+        done_at, breakout, finished = _read_chart(candles[tf], tf, high, listing, calendar)
+        closed_early += finished
         if done_at is None:
             continue
         setups[tf] = done_at
@@ -440,17 +533,36 @@ def find_match(
 
     last_breakout_day = calendar.nth_day(listing, LAST_BREAKOUT_DAY)
     searched_until = breakouts[0].end if breakouts else session_close(last_breakout_day)
-    problems += _holes(
-        symbol, listing, supplied, calendar, min(searched_until, now - LATE_FEED)
+    faults += _holes(
+        symbol, listing, supplied, calendar, min(searched_until, now - LATE_FEED), untraded
     )
-    problems += _unfinished_days(symbol, listing, supplied, min(searched_until, now))
-    problems += _doubtful_hours(symbol, supplied, min(searched_until, now))
+    faults += _unfinished_days(symbol, listing, supplied, min(searched_until, now))
+    faults += _doubtful_hours(symbol, supplied, min(searched_until, now))
+    problems += faults
+    newest_day = max(c.start.date() for chart in candles.values() for c in chart)
     if breakouts:
         setup_tf = breakouts[0].timeframe
     elif setups and now < session_close(last_breakout_day):
         setup_tf = min(setups, key=lambda tf: setups[tf])
     else:
-        return None, problems
+        text = ""
+        if (
+            closed_early == len(Timeframe)  # so none of them is empty either
+            and not faults
+            and not _empty_days(symbol, listing, candles, calendar, newest_day)
+        ):
+            text = "Finished, broke out before the setup was ready"
+        elif (
+            now > session_close(last_breakout_day) + LATE_FEED  # its daily candle comes later
+            and newest_day >= last_breakout_day
+            and not faults
+            and not _days_in_doubt(symbol, listing, candles, calendar, now, LAST_BREAKOUT_DAY)
+        ):
+            text = f"No breakout in {LAST_BREAKOUT_DAY} days"
+        if past_last:
+            problems = _days_in_doubt(symbol, listing, candles, calendar, now, last_day)
+            text = "" if problems else text or over_text
+        return None, problems, text, True
 
     state = State.SETUP_FORMED
     buy_low = buy_high = stop_loss = None
@@ -471,7 +583,7 @@ def find_match(
         else:
             entry_expected_at = session_open(calendar.next_trading_day(trigger.end.date()))
 
-        if _candles_missing(candles[trigger.timeframe], trigger, listing, calendar):
+        if _candles_missing(candles[trigger.timeframe], trigger, listing, calendar, untraded):
             notes.append(GAP_NOTE)
 
         # Only the exact next candle gives the entry. The trigger chart is preferred,
@@ -517,6 +629,27 @@ def find_match(
                 default=None,
             )
 
+    breakout_day = shown_until = None
+    if breakouts:
+        broke_on = breakouts[0].start.date()
+        breakout_day = calendar.day_number(listing, broke_on)
+        shown_until = calendar.nth_day(listing, breakout_day + SHOWN_DAYS)
+        if now > session_close(shown_until):
+            doubt = _days_in_doubt(
+                symbol, listing, candles, calendar, now, breakout_day + SHOWN_DAYS
+            )
+            how = "Skipped after" if state is State.SKIPPED else "Breakout on"
+            text = f"{how} day {breakout_day} ({broke_on:%d %b %Y}), no longer shown"
+            # Sure only with the candles up to the last shown day, and no fault before the breakout.
+            holed = faults or _empty_days(symbol, listing, candles, calendar, broke_on)
+            sound = past_last or (not holed and newest_day >= shown_until)
+            return None, doubt, "" if doubt else text, sound
+
+    # The shorter chart wins a tie. A built hour without its last candle has no true close.
+    newest = max(
+        (c for tf in Timeframe for c in candles[tf] if c.complete and c.close_known),
+        key=lambda c: c.end,
+    )
     lowest = min(c.low for c in fall_candles)
     match = Match(
         company=company,
@@ -543,5 +676,10 @@ def find_match(
         stop_hit_at=stop_hit_at,
         skip_reason=skip_reason,
         notes=notes,
+        breakout_day=breakout_day,
+        shown_until=shown_until,
+        last_price=newest.close,
+        last_price_at=newest.end,
+        below_high_pct=_round((high - newest.close) / high * 100),
     )
-    return match, problems
+    return match, problems, "", True

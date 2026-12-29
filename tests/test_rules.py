@@ -1,13 +1,14 @@
 """find_match: the strategy rules. "Case N" refers to the spec's Tester list."""
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal as D
 
 import pytest
 
 from helpers import (
     at, below, breakout15, company, d1, h1, listing_daily, m15, opening, peak15, run, setup15,
+    day,
 )
 from scanner.ipo_breakout import find_match
 from scanner.market import State, Timeframe, TradingCalendar, build_candle_set
@@ -111,7 +112,7 @@ def test_case3_setup_is_ready_once_the_next_candle_would_make_120_minutes(count,
         assert match.setup_done_at == at(1, "11:15")
         assert match.setup_timeframe is Timeframe.M15
         assert match.deepest_fall_pct == D("4.00")
-        assert match.last_breakout_day == date(2025, 8, 13)
+        assert match.last_breakout_day == date(2025, 10, 24)
         assert match.breakouts == []
 
 
@@ -155,24 +156,24 @@ def test_case3_breakout_on_day_1_does_not_count():
     assert match.breakouts == []
 
 
-@pytest.mark.parametrize("n", [2, 8])
-def test_case3_breakout_on_days_2_and_8_counts(n):
+@pytest.mark.parametrize("n", [2, 10, 11, 20, 21, 60])
+def test_case3_breakout_on_days_2_to_60_counts(n):
     match, _ = run(at(n, "09:30"), m15=[*setup15(), breakout15(n=n)])
     assert match.state is State.BREAKOUT_CLOSED
     assert match.trading_day == n
 
 
-def test_case3_day_8_close_breakout_is_bought_at_day_9_open():
-    bars = [*setup15(), breakout15(n=8, hhmm="15:15"), opening(9, "09:15", 1006)]
-    match, _ = run(at(9, "10:00"), m15=bars)
+def test_case3_day_60_close_breakout_is_bought_at_day_61_open():
+    bars = [*setup15(), breakout15(n=60, hhmm="15:15"), opening(61, "09:15", 1006)]
+    match, _ = run(at(61, "10:00"), m15=bars)
     assert match.state is State.SIGNAL
-    assert match.entry_at == at(9, "09:15")
-    assert match.trading_day == 9
+    assert match.entry_at == at(61, "09:15")
+    assert match.trading_day == 61
 
 
-def test_case3_breakout_on_day_9_does_not_count():
-    bars = [*setup15(), breakout15(n=9), opening(9, "09:30", 1006)]
-    assert run(at(9, "10:00"), m15=bars)[0] is None
+def test_case3_breakout_on_day_61_does_not_count():
+    bars = [*setup15(), breakout15(n=61), opening(61, "09:30", 1006)]
+    assert run(at(61, "10:00"), m15=bars)[0] is None
 
 
 # --- Case 4: green rule on each chart ----------------------------------------------
@@ -437,17 +438,17 @@ def test_stop_hit_ignores_candles_before_entry_and_takes_the_first():
 
 # --- Case 12: expiry ---------------------------------------------------------------
 
-def test_case12_formed_setup_disappears_at_day_8_close():
-    assert run(at(8, "15:29"), m15=setup15())[0].state is State.SETUP_FORMED
-    assert run(at(8, "15:31"), m15=setup15())[0] is None
-    assert run(at(9, "10:00"), m15=setup15())[0] is None
+def test_case12_formed_setup_disappears_at_day_60_close():
+    assert run(at(60, "15:29"), m15=setup15())[0].state is State.SETUP_FORMED
+    assert run(at(60, "15:31"), m15=setup15())[0] is None
+    assert run(at(61, "10:00"), m15=setup15())[0] is None
 
 
-def test_case12_signal_disappears_after_day_9():
+def test_case12_signal_of_day_2_disappears_after_day_11():
     bars = [*setup15(), breakout15(), opening(2, "09:30", 1006)]
-    assert run(at(9, "15:29"), m15=bars)[0].state is State.SIGNAL
-    assert run(at(9, "15:31"), m15=bars) == (None, [])
-    assert run(at(10, "10:00"), m15=bars) == (None, [])
+    assert run(at(11, "15:29"), m15=bars)[0].state is State.SIGNAL
+    assert run(at(11, "15:31"), m15=bars) == (None, [])
+    assert run(at(12, "10:00"), m15=bars) == (None, [])
 
 
 def test_nothing_before_the_listing_day_close():
@@ -458,17 +459,17 @@ def test_nothing_before_the_listing_day_close():
 
 def test_case13_holiday_does_not_count_as_a_trading_day():
     holiday = (date(2025, 8, 6),)
-    bars = [*setup15(), breakout15(n=9)]  # 14 Aug is day 8 once 6 Aug is a holiday
-    match, _ = run(at(9, "09:30"), m15=bars, holidays=holiday)
+    bars = [*setup15(), breakout15(n=61)]  # 27 Oct is day 60 once 6 Aug is a holiday
+    match, _ = run(at(61, "09:30"), m15=bars, holidays=holiday)
     assert match.state is State.BREAKOUT_CLOSED
-    assert match.trading_day == 8
+    assert match.trading_day == 60
 
 
 def test_case13_date_with_candles_counts_even_if_listed_as_holiday():
     holiday = (date(2025, 8, 6),)
     traded = m15(3, "09:15", 975, 980, 960, 975)  # 6 Aug
-    bars = [*setup15(), traded, breakout15(n=9)]
-    assert run(at(9, "09:30"), m15=bars, holidays=holiday)[0] is None
+    bars = [*setup15(), traded, breakout15(n=61)]
+    assert run(at(61, "09:30"), m15=bars, holidays=holiday)[0] is None
 
 
 # --- Problem lines -----------------------------------------------------------------
@@ -576,10 +577,10 @@ def test_one_price_entry_candle_is_flagged_only_once_it_has_closed():
     assert ONE_PRICE_NOTE in match.notes
 
 
-def test_skip_is_shown_until_the_end_of_day_9():
+def test_skip_of_day_2_is_shown_until_the_end_of_day_11():
     bars = [*setup15(), breakout15(), opening(2, "09:30", 1130)]
-    assert run(at(9, "15:29"), m15=bars)[0].state is State.SKIPPED
-    assert run(at(9, "15:31"), m15=bars)[0] is None
+    assert run(at(11, "15:29"), m15=bars)[0].state is State.SKIPPED
+    assert run(at(11, "15:31"), m15=bars)[0] is None
 
 
 # --- Listing-day high and missing candles ------------------------------------------
@@ -755,11 +756,24 @@ def test_a_hole_in_the_1h_data_is_reported(lost):
                for p in run(at(2, "13:15"), h1=holed)[1])
 
 
-def test_holes_after_day_8_do_not_matter():
+def test_a_short_special_session_has_no_missing_candles():
+    """Seen live: the one-hour Diwali session of Sunday, 8 Nov 2026."""
+    saturday = day(5) + timedelta(days=1)
+    bars = [peak15(), *full_day(1, "09:30"), *[c for n in range(2, 6) for c in full_day(n)],
+            *below(saturday, "13:45", 4), *full_day(6)]
+    daily = [listing_daily(), *[d1(n, 975, 980, 960, 975) for n in (2, 3, 4, 5, saturday, 6)]]
+    match, problems = run(at(6, "15:45"), m15=bars, d1=daily)
+    assert match.state is State.SETUP_FORMED and match.trading_day == 7 and problems == []
+    # The same on a weekday is a hole.
+    del bars[-5]
+    assert any("1 candle(s) missing" in p for p in run(at(6, "15:46"), m15=bars, d1=daily)[1])
+
+
+def test_holes_after_day_60_do_not_matter():
     bars = [peak15(), *full_day(1, "09:30"),
-            *[c for n in range(2, 9) for c in full_day(n)], *below(9, "11:00", 2)]
-    daily = [listing_daily(), *[d1(n, 975, 980, 960, 975) for n in range(2, 9)]]
-    match, problems = run(at(9, "11:30"), m15=bars, d1=daily)
+            *[c for n in range(2, 61) for c in full_day(n)], *below(61, "11:00", 2)]
+    daily = [listing_daily(), *[d1(n, 975, 980, 960, 975) for n in range(2, 61)]]
+    match, problems = run(at(61, "11:30"), m15=bars, d1=daily)
     assert match is None
     assert problems == []
 
@@ -783,22 +797,21 @@ def test_a_listing_date_typed_late_never_gives_a_signal():
     assert len(problems) == 1 and "before its listing date" in problems[0]
 
 
-def test_an_unlisted_closure_is_reported_on_the_real_day_9():
-    # NSE is closed on 13 Aug (day 8 by the file), so 14 Aug is really day 8 and 15 Aug day 9.
-    bars = [peak15(), *full_day(1, "09:30")]
-    bars += [c for n in range(2, 8) for c in full_day(n)]
-    bars += [*full_day(9)[:-1], breakout15(n=9, hhmm="15:15"), opening(10, "09:15", 1006)]
-    daily = [listing_daily(), *[d1(n, 975, 980, 960, 975) for n in (2, 3, 4, 5, 6, 7)]]
-    daily.append(d1(9, 975, 1010, 960, 1005))
-    closed = (date(2025, 8, 13),)
-    known, _ = run(at(10, "10:00"), m15=bars, d1=daily, holidays=closed)
+def test_an_unlisted_closure_is_reported_on_the_real_last_shown_day():
+    # NSE is closed on 15 Aug (day 10 by the file), so 19 Aug is really day 11: 2 + 9.
+    traded = [n for n in range(2, 12) if n != 10]
+    bars = [*setup15(), breakout15(), opening(2, "09:30", 1006),
+            *[c for n in traded[1:] for c in full_day(n)]]
+    daily = [listing_daily(), *[d1(n, 1006, 1012, 960, 1005) for n in traded]]
+    closed = (date(2025, 8, 15),)
+    known, _ = run(at(12, "10:00"), m15=bars, d1=daily, holidays=closed)
     assert known.state is State.SIGNAL
 
-    match, problems = run(at(10, "10:00"), m15=bars, d1=daily)
+    match, problems = run(at(12, "10:00"), m15=bars, d1=daily)
     assert match is None
-    assert len(problems) == 1 and "no candles for 13 Aug 2025" in problems[0]
-    assert run(at(11, "10:00"), m15=bars, d1=daily) == (None, [])
-    assert run(at(10, "10:00"), m15=[], d1=[]) == (None, [])
+    assert len(problems) == 1 and "no candles for 15 Aug 2025" in problems[0]
+    assert run(at(13, "10:00"), m15=bars, d1=daily) == (None, [])
+    assert run(at(70, "10:00"), m15=[], d1=[]) == (None, [])  # after day 69, nothing to say
 
 
 def test_an_auction_print_above_the_daily_high_is_still_questioned():
@@ -841,20 +854,22 @@ def test_half_a_percent_outside_the_daily_range_is_allowed(high, low, doubted):
     assert bool(lines) is doubted
 
 
-def test_two_unlisted_closures_are_both_reported_on_the_real_day_9():
-    # Closed on 6 and 15 Aug, neither in the file. 18 Aug is really day 9.
-    traded = (2, 4, 5, 6, 7, 8, 9, 11)
-    bars = [peak15(), *full_day(1, "09:30"), *[c for n in traded for c in full_day(n)]]
-    daily = [listing_daily(), *[d1(n, 975, 980, 960, 975) for n in traded]]
-    match, problems = run(at(11, "10:00"), m15=bars, d1=daily)
+def test_two_unlisted_closures_are_both_reported_on_the_real_last_shown_day():
+    # Closed on 6 and 15 Aug, neither in the file. 21 Aug is really day 12: 3 + 9.
+    traded = [n for n in range(4, 15) if n != 10]
+    bars = [*setup15(), breakout15(n=4), opening(4, "09:30", 1006),
+            *[c for n in traded[1:] for c in full_day(n)]]
+    daily = [listing_daily(), d1(2, 975, 980, 960, 975),
+             *[d1(n, 1006, 1012, 960, 1005) for n in traded]]
+    match, problems = run(at(14, "10:00"), m15=bars, d1=daily)
     assert match is None
     assert len(problems) == 2
     assert "no candles for 06 Aug 2025" in problems[0]
     assert "no candles for 15 Aug 2025" in problems[1]
-    # A closure later on, long after day 9, says nothing about this company.
-    later = [*daily, d1(date(2025, 8, 20), 975, 980, 960, 975)]
+    # A closure later on, long after the last shown day, says nothing about this company.
+    later = [*daily, d1(date(2025, 9, 5), 975, 980, 960, 975)]
     known = (date(2025, 8, 6), date(2025, 8, 15))
-    assert run(at(date(2025, 8, 20), "10:00"), m15=bars, d1=later, holidays=known) == (None, [])
+    assert run(at(date(2025, 9, 5), "10:00"), m15=bars, d1=later, holidays=known) == (None, [])
 
 
 def test_a_daily_row_is_not_questioned_while_forming_or_after_the_breakout():

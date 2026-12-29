@@ -18,7 +18,7 @@ from pathlib import Path
 from types import ModuleType
 
 from scanner import history, ipos, report
-from scanner.feed import FeedDown, load_companies
+from scanner.feed import HISTORY_FILE, FeedDown, load_companies
 from scanner.history import HistoryFeed
 from scanner.ipos import IpoBook
 from scanner.market import (
@@ -35,7 +35,6 @@ from scanner.market import (
 )
 from scanner.report import Inputs, money, when
 
-HISTORY_FILE = Path(__file__).resolve().parent.parent / "ipo_history.csv"
 FOLDER = "backtest"  # in the data folder
 COSTS_PCT = Decimal("0.5")
 SOLD_OUT = Decimal("0.0001")  # a share this small is what rounding left of a third
@@ -184,6 +183,11 @@ def universe(
     return wanted, problems
 
 
+def _last_day(strategy: ModuleType) -> int:
+    """The trading day whose close is looked at: a last counted breakout is bought on it."""
+    return strategy.MAIN_WINDOW_LAST_DAY + 1
+
+
 def _charts(
     feed: HistoryFeed, company: Company, calendar: TradingCalendar, shown: int, yesterday: date
 ) -> CandleSet:
@@ -197,6 +201,16 @@ def _charts(
         }
         if feed.rescaled == rescaled:
             break  # else read all three again, so that they are on the same scale
+    traded = {c.start.date() for tf in (Timeframe.M15, Timeframe.H1) for c in raw[tf]}
+    days = set(traded)
+    if not raw[Timeframe.D1] and traded:
+        # No daily chart at all, and the exits need the days after the window too. Where
+        # INDmoney has a chart, its later gaps stay: NSE's prices may be on another scale.
+        day = calendar.next_trading_day(window)
+        while day <= yesterday:
+            days.add(day)
+            day = calendar.next_trading_day(day)
+    raw[Timeframe.D1] = feed.add_missing_days(company.symbol, raw[Timeframe.D1], days)
     return raw
 
 
@@ -208,6 +222,7 @@ def _judge(
     calendar: TradingCalendar,
     yesterday: date,
     notes: list[str],
+    untraded: set[tuple[Timeframe, datetime]],
 ) -> tuple[Trade | None, str]:
     """(trade, why it could not be tested). `seen` gives the entry, `raw` the exits.
 
@@ -223,14 +238,19 @@ def _judge(
             f"{listing:%d %b %Y}"
         )
     try:
-        last_day = min(calendar.nth_day(listing, strategy.LAST_SHOWN_DAY), yesterday)
+        last_day = min(calendar.nth_day(listing, _last_day(strategy)), yesterday)
         now = session_close(last_day)
-        match, problems = strategy.find_match(company, build_candle_set(seen, now), calendar, now)
+        candles = build_candle_set(seen, now, untraded)
+        match, problems = strategy.find_match(company, candles, calendar, now, untraded)
         if report.unchecked(company.symbol, problems):
             line = next(line for line in problems if report.unchecked(company.symbol, [line]))
             return None, line.removeprefix(f"{company.symbol}: ")
         notes += problems
-        if match is None or match.state not in (State.SIGNAL, State.ENTRY_UNKNOWN):
+        if (
+            match is None
+            or match.state not in (State.SIGNAL, State.ENTRY_UNKNOWN)
+            or match.breakout_day > strategy.MAIN_WINDOW_LAST_DAY  # not mixed in
+        ):
             return None, ""
         if match.state is State.ENTRY_UNKNOWN:
             return None, f"entry price unknown, no candle for {when(match.entry_expected_at)}"
@@ -351,8 +371,10 @@ def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trad
     ]
 
 
-def _labels(trades: list[Trade]) -> list[str]:
+def _labels(trades: list[Trade], main_window: int) -> list[str]:
     lines = [
+        f"Only breakouts in the main window, trading days 2 to {main_window}, are counted. "
+        "Later ones are shown live, but not mixed in here.",
         f"Returns are after {COSTS_PCT}% costs and before tax.",
         "Open trades are valued at the last close, not sold.",
         "Past results do not promise future ones.",
@@ -404,6 +426,11 @@ def _slug(strategy: ModuleType) -> str:
     return re.sub(r"[^a-z0-9]+", "-", strategy.NAME.lower()).strip("-")
 
 
+def _rules(strategy: ModuleType) -> str:
+    """What the figures depend on, so that a result made with other rules is not shown."""
+    return repr((strategy.MAIN_WINDOW_LAST_DAY, strategy.EXIT_PLANS, COSTS_PCT))
+
+
 class Backtester:
     """Runs one backtest at a time in the background and keeps each strategy's last finished result."""
 
@@ -426,9 +453,10 @@ class Backtester:
         if self._folder is not None:
             for strategy in report.STRATEGIES:
                 if getattr(strategy, "EXIT_PLANS", None):
-                    self._load(_slug(strategy))
+                    self._load(strategy)
 
-    def _load(self, slug: str) -> None:
+    def _load(self, strategy: ModuleType) -> None:
+        slug = _slug(strategy)
         path = self._folder / f"{slug}.json"
         try:
             saved = history.load(path)
@@ -438,6 +466,9 @@ class Backtester:
                 raise ValueError
         except (OSError, ValueError):
             self._errors[slug] = f"The saved result in {path.name} cannot be read. Run it again."
+            return
+        if saved.get("rules") != _rules(strategy):
+            self._errors[slug] = "The saved result was made with earlier rules. Run it again."
             return
         self._results[slug] = saved
 
@@ -557,7 +588,7 @@ class Backtester:
                 untested.append(f"{company.symbol}: no listing date")
                 continue
             try:
-                raw = _charts(feed, company, weekdays, strategy.LAST_SHOWN_DAY, yesterday)
+                raw = _charts(feed, company, weekdays, _last_day(strategy), yesterday)
             except ValueError as error:
                 reason = str(error).split(". ")[0]  # the rest speaks of companies.csv
                 untested.append(f"{company.symbol}: {reason}")
@@ -588,8 +619,9 @@ class Backtester:
         doubts: list[str] = []
         for company, raw in loaded:
             found: list[str] = []
-            trade, why = _judge(strategy, company, raw, raw, calendar, yesterday, found)
-            window_end = weekdays.nth_day(company.listing_date, strategy.LAST_SHOWN_DAY)
+            untraded = feed.untraded.get(company.symbol, frozenset())
+            trade, why = _judge(strategy, company, raw, raw, calendar, yesterday, found, untraded)
+            window_end = weekdays.nth_day(company.listing_date, _last_day(strategy))
             missing = [
                 report.CHART_NAMES[tf] for tf in Timeframe
                 if all(c.start.date() > window_end for c in raw[tf])
@@ -608,7 +640,8 @@ class Backtester:
             also: list[str] = []
             known = trade.note if trade else ""
             trade, why = _judge(
-                strategy, company, {**raw, Timeframe.M15: []}, raw, calendar, yesterday, also
+                strategy, company, {**raw, Timeframe.M15: []}, raw, calendar, yesterday, also,
+                untraded,
             )
             also = [line for line in also if line not in found]
             if trade and trade.note and not known:
@@ -627,7 +660,8 @@ class Backtester:
 
         listings = [c.listing_date for c in companies if c.listing_date]
         lists = [{"title": f"NOT TESTED ({len(untested)})", "lines": untested}]
-        data_notes = notes + list(dict.fromkeys(feed.problems)) + doubts + left_out
+        daily = [f"{symbol}: {note}" for symbol, note in feed.daily_notes.items()]
+        data_notes = notes + list(dict.fromkeys(feed.problems)) + daily + doubts + left_out
         if data_notes:
             lists.append({"title": f"DATA NOTES ({len(data_notes)})", "lines": data_notes})
         page = {
@@ -636,7 +670,7 @@ class Backtester:
                 f"{min(listings):%d %b %Y} to {max(listings):%d %b %Y}, candles up to "
                 f"{max(dates):%d %b %Y}."
             ),
-            "labels": _labels(trades),
+            "labels": _labels(trades, strategy.MAIN_WINDOW_LAST_DAY),
             "tables": _tables(strategy.EXIT_PLANS, trades, without),
             "lists": lists,
         }
@@ -654,6 +688,7 @@ class Backtester:
             ))
         return {
             "most": most,
+            "rules": _rules(strategy),
             "result": page,
             "csv": _csv_text(strategy.EXIT_PLANS, trades, without),
             "csv_name": f"{_slug(strategy)}-backtest-{now:%Y-%m-%d}.csv",

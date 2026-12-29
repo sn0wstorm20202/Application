@@ -63,10 +63,10 @@ class Site:
     def __init__(self):
         opened = row("open-ipo", "ongoing", 0.171, opening_date="2026-12-28",
                      closing_date="2026-12-30", symbol="OPEN", general_info={},
-                     ipo_type="SME")
+                     ipo_type="RETAIL")
         self.upcoming = [upcoming_row()]
         self.closed = [row()]
-        self.opened = [{"key": "open-ipo", "name": "Open", "type": "SME"}]
+        self.opened = [{"key": "open-ipo", "name": "Open", "type": "Mainboard"}]
         self.live = 1
         self.details = {"done-ipo": detail(row()), "open-ipo": detail(opened, "29 Dec 2026, 11:12AM"),
                         "later-ipo": detail(upcoming_row(), None)}
@@ -114,7 +114,7 @@ def test_pages_are_read(tmp_path):
     assert (done.nse_symbol, done.nse_listing_date) == ("DONE", date(2026, 12, 28))
     assert done.qib == Decimal("178") and done.final and ipos.final_qib(done) == Decimal("178")
     assert done.financials == {"Total Profit": {"FY24": Decimal("-12.5")}}
-    assert (opened.board, opened.qib, opened.final) == ("sme", Decimal("0.171"), False)
+    assert (opened.board, opened.qib, opened.final) == ("mainboard", Decimal("0.171"), False)
     assert ipos.stage(opened, NOW.date()) == "open"
     assert (later.open_date, later.price_min, later.size_crore, later.page_symbol, later.isin) == (
         None, None, None, None, None)
@@ -209,7 +209,8 @@ def test_nothing_is_fetched_within_15_minutes(tmp_path, broken):
 
 def many_open(count):
     site = Site()
-    site.opened = [{"key": f"o{i}-ipo", "name": f"O{i}", "type": "SME"} for i in range(count)]
+    site.opened = [
+        {"key": f"o{i}-ipo", "name": f"O{i}", "type": "Mainboard"} for i in range(count)]
     site.upcoming = [upcoming_row()]
     return site
 
@@ -225,7 +226,7 @@ def test_at_most_40_detail_pages(tmp_path):
     assert len(detail_requests(site)) == 40
 
 
-@pytest.mark.parametrize("days_ago, asked_again", [(29, True), (31, False)])
+@pytest.mark.parametrize("days_ago, asked_again", [(122, True), (123, False)])
 def test_a_refused_detail_page_is_tried_again_after_an_hour(tmp_path, days_ago, asked_again):
     """Seen live: one HTTP 403 must not leave an IPO unchecked for its whole trading window."""
     site = Site()
@@ -360,3 +361,31 @@ def test_public_get_sends_no_token():
         server.shutdown()
         server.server_close()
     assert seen == [None]
+
+
+def test_no_detail_page_of_an_sme_ipo_is_asked_for(tmp_path):
+    site = Site()
+    site.closed = [row(), row("small-ipo", ipo_type="SME", symbol="SMALL")]
+    site.upcoming = [upcoming_row(), {**upcoming_row("tiny-ipo"), "ipo_type": "SME"}]
+    site.opened += [{"key": "micro-ipo", "name": "Micro", "type": "SME"}]
+    site.live = 2
+    book = ipos.refresh(tmp_path, NOW, site)
+    found = by_slug(book)
+    assert [found[s].board for s in ("small-ipo", "tiny-ipo", "micro-ipo")] == ["sme"] * 3
+    assert sorted(detail_requests(site)) == [
+        "/ipo/done-ipo", "/ipo/later-ipo", "/ipo/open-ipo"]
+    assert book.problems == []
+
+
+def test_a_bad_sme_row_on_a_page_is_no_problem_line(tmp_path):
+    site = Site()
+    site.closed = [row(), row("small-ipo", ipo_type="SME", qib="bad")]
+    book = ipos.refresh(tmp_path, NOW, site)
+    assert book.problems == [] and "done-ipo" in by_slug(book)
+
+
+@pytest.mark.parametrize("days, awaited", [(115, True), (116, False)])
+def test_a_due_listing_is_awaited_while_a_breakout_can_still_come(days, awaited):
+    due = date(2026, 10, 1)
+    ipo = ipos.Ipo("x", "X Ltd", "mainboard", "closed", planned_listing=due)
+    assert ipos.awaits_listing(ipo, due + timedelta(days=days)) is awaited

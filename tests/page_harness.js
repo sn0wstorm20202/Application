@@ -59,6 +59,11 @@ const good = (state) => () => Promise.resolve({status: 200, json: () => Promise.
 const settle = () => new Promise((done) => setImmediate(done));
 const seen = {};
 
+function classesOf(at) {   // "text=class" of every element that has a class
+  const own = at.className ? [at.textContent + "=" + at.className] : [];
+  return own.concat(...at.children.map(classesOf));
+}
+
 function look(name) {
   seen[name] = {
     down: document.body.classList.contains("down"),
@@ -68,6 +73,8 @@ function look(name) {
     title: document.title,
     alarms: byId("alarms").textContent,
     signals: byId("#signals-panel h2").textContent,
+    rows: byId("signals").textContent,
+    classes: classesOf(byId("signals")),
     ipos: byId(".list h2").textContent,
   };
 }
@@ -206,5 +213,11 @@ async function next(how) {   // fire the 5 second timer and let the answer arriv
   everySecond();
   look("sixteen_seconds");
   if (answer.backtests) await views();
+  if (answer.open) {   // open the IPO row of this company
+    const find = (from) => from.textContent === answer.open && from.click
+      ? from : from.children.map(find).find(Boolean);
+    find(byId("ipos")).click();
+    lookAtViews("opened");
+  }
   process.stdout.write(JSON.stringify(seen));
 })();
