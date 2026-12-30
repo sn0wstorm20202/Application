@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from scanner import ipo_breakout, ipos, web
+from scanner.activity import Times
 from scanner.backtest import Backtester
 from scanner.feed import (
     HISTORY_FILE,
@@ -114,7 +115,8 @@ def read_inputs(args: argparse.Namespace, now: datetime) -> Inputs:
 
 def take_scan(feed: Feed, inputs: Inputs, now: datetime) -> Scan:
     ended: dict[tuple[str, str], str] = {}
-    matches, problems = scan(feed, inputs.companies, inputs.holidays, now, ended)
+    read: dict = {}
+    matches, problems = scan(feed, inputs.companies, inputs.holidays, now, ended, read)
     asked = inputs.companies
     if hasattr(feed, "prepare"):  # a finished company must not be asked for here either
         asked = [c for c in asked if not all((s.NAME, c.symbol) in ended for s in STRATEGIES)]
@@ -126,6 +128,7 @@ def take_scan(feed: Feed, inputs: Inputs, now: datetime) -> Scan:
         market_open(feed, asked, inputs.holidays, now),
         holiday_warning(inputs.holidays, now),
         ended,
+        read,
     )
 
 
@@ -164,8 +167,24 @@ def run_once(args: argparse.Namespace) -> None:
             _print(f"  - {problem}")
 
 
+def _taken(port: int, by: str) -> int:
+    """Say who has the port. Never start on another one by itself."""
+    if by == "scanner":
+        _print(f"The scanner is already running at http://127.0.0.1:{port}/")
+        return 0
+    other = port + 1 if port < 65535 else port - 1
+    _print(
+        f"Cannot start the page: port {port} is used by another program. Close that program, or "
+        f"name another port, for example --web {other}.")
+    return 1
+
+
 def run_web(args: argparse.Namespace) -> int:
     """Serve the page on this computer only, scanning in the background."""
+    # Before anything is read: a second start must not change or back up anything.
+    by = web.in_use(args.web)
+    if by:
+        return _taken(args.web, by)
 
     def market_clock() -> datetime:
         return SAMPLE_NOW if args.sample else datetime.now(IST)
@@ -179,38 +198,41 @@ def run_web(args: argparse.Namespace) -> int:
         IndmoneyFeed.label if args.live
         else CsvFeed(SAMPLE_DIR if args.sample else args.data_dir).label
     )
+
     def real_clock() -> datetime:
         return datetime.now(IST)
 
-    backtester = Backtester(Path(args.data_dir), real_clock) if args.live else None
-    paper = (
-        Paper(Path(args.data_dir), real_clock, backtester, HISTORY_FILE) if args.live else None
-    )
-    monitor = web.Monitor(
-        lambda: read_inputs(args, scan_time(args)),
-        scan_now,
-        source,
-        args.watch or WEB_SECONDS,
-        load_holidays(HOLIDAYS_FILE)[0],
-        market_clock,
-        real_clock,
-        backtester,
-        paper,
-    )
+    # The port is taken first: a second start at the same moment must change nothing.
+    later = web.Later()
     try:
-        server = web.make_server(args.web, monitor)
-    except OSError:
-        other = args.web + 1 if args.web < 65535 else args.web - 1
-        _print(
-            f"Cannot start the page: port {args.web} is already in use. Is it already running? "
-            f"Try --web {other}."
-        )
-        return 1
+        server = web.make_server(args.web, later)
+    except OSError:  # two starts at the same moment
+        return _taken(args.web, web.in_use(args.web) or "other")
     try:
+        with web.answering(server):
+            backtester = Backtester(Path(args.data_dir), real_clock) if args.live else None
+            paper = None if not args.live else Paper(
+                Path(args.data_dir), real_clock, backtester, HISTORY_FILE)
+            times = Times(Path(args.data_dir), real_clock) if args.live else None
+            monitor = web.Monitor(
+                lambda: read_inputs(args, scan_time(args)),
+                scan_now,
+                source,
+                args.watch or WEB_SECONDS,
+                load_holidays(HOLIDAYS_FILE)[0],
+                market_clock,
+                real_clock,
+                backtester,
+                paper,
+                times,
+            )
+            later.monitor = monitor
         threading.Thread(target=monitor.run_forever, daemon=True).start()
         if paper:  # the scan never waits for either of them
             threading.Thread(target=paper.follow_forever, daemon=True).start()
             threading.Thread(target=paper.quotes_forever, daemon=True).start()
+        if times:
+            threading.Thread(target=times.run_forever, daemon=True).start()
         _print(f"IPO scanner page: http://127.0.0.1:{args.web}/")
         _print("Press Ctrl+C to stop.")
         sys.stdout.flush()

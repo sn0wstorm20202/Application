@@ -19,15 +19,26 @@ from pathlib import Path
 from types import ModuleType
 
 from scanner import history, ipos, report
+from scanner.activity import (
+    Bought,
+    Details,
+    Held,
+    dump_event,
+    in_parts,
+    load_event,
+    with_times,
+)
 from scanner.feed import HISTORY_FILE, FeedDown, load_companies
 from scanner.history import HistoryFeed
 from scanner.ipos import IpoBook
 from scanner.market import (
     CandleSet,
     Company,
+    Event,
     ExitPlan,
     Match,
     State,
+    Steps,
     Timeframe,
     TradingCalendar,
     build_candle_set,
@@ -76,6 +87,7 @@ class Exit:
     days: int  # calendar days from the buy day to the exit, or to the last daily candle
     return_pct: Decimal  # after costs, not rounded
     state: Position | None = None
+    events: tuple[Event, ...] = ()  # what happened, oldest first; they decide nothing
 
 
 @dataclass(frozen=True)
@@ -85,8 +97,11 @@ class Trade:
     note: str = ""
 
 
-def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
-    """Sell what `match` bought by the rules of `plan`, on the daily candles from the buy day."""
+def simulate(plan: ExitPlan, match: Match, raw: CandleSet, steps: Steps = ()) -> Exit:
+    """Sell what `match` bought by the rules of `plan`, on the daily candles from the buy day.
+
+    With `steps` the stop moves up at the per cent that was in force on the candle's day.
+    """
     buy, stop = match.entry_price, match.stop_loss
     bought_on = match.entry_at.date()
     left, got, highest = Decimal(1), Decimal(0), Decimal(0)
@@ -96,6 +111,7 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
     reason, sold_on, last_close, days = "open", None, buy, 0
     sales: list[Sale] = []  # only a record of what the loop does
     highest_on, held, last_day = None, -1, None
+    events: list[Event] = []  # only a record, like `sales`
 
     def above(pct: Decimal) -> Decimal:
         return buy * (100 + pct) / 100
@@ -123,9 +139,15 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
             if pending:
                 got, sold_as = got + left * opened, pending
                 sales.append(Sale(day, opened, left, sold_as))
+                events.append(Event(
+                    "sale", day, price=opened, high=high, low=low, at_open=True, text=sold_as))
             elif low <= stop:
                 got, sold_as = got + left * min(stop, opened), "raised stop" if raised else "stop"
                 sales.append(Sale(day, min(stop, opened), left, sold_as))
+                events.append(Event(
+                    "sale", day, price=min(stop, opened), level=stop, high=high, low=low,
+                    at_open=opened <= stop, both=any(high >= above(g) for g, _ in targets),
+                    text=sold_as))
             else:
                 for gain, share in list(targets):
                     goal = above(gain)
@@ -134,31 +156,51 @@ def simulate(plan: ExitPlan, match: Match, raw: CandleSet) -> Exit:
                         got, left = got + part * max(opened, goal), left - part
                         targets.remove((gain, share))
                         sales.append(Sale(day, max(opened, goal), part, f"+{gain}%"))
+                        events.append(Event(
+                            "sale", day, price=max(opened, goal), level=goal, high=high, low=low,
+                            at_open=opened >= goal, text=f"+{gain}%"))
                 if left <= SOLD_OUT:
                     sold_as = "targets"
             if sold_as:
                 left, reason, sold_on = Decimal(0), sold_as, day
                 break
+        else:
+            events.append(Event("locked", day, price=candle.close, text=pending or ""))
 
+        was_due = pending
         if high > highest:
             highest_on = day
+            events.append(Event(
+                "high", day, price=high, level=high * (100 - plan.trail_pct) / 100))
         highest = max(highest, high)
-        if not raised and highest >= above(plan.raise_at_pct):
+        raise_at = plan.raise_at_pct
+        for since, pct in steps:
+            if since is None or since <= day:
+                raise_at = pct
+        if not raised and highest >= above(raise_at):
             raised = True
+            before = stop
             stop = max(stop, above(plan.raised_stop_pct).quantize(Decimal("0.01"), "ROUND_HALF_UP"))
+            events.append(Event(
+                "raise", day, price=above(raise_at), level=stop, before=before, high=high,
+                low=low))
             if candle.close <= stop:
                 pending = "raised stop"
         if not pending and candle.close < highest * (100 - plan.trail_pct) / 100:
             pending = f"{plan.trail_pct}% trail"
         if not pending and plan.max_days is not None and number >= plan.max_days:
             pending = "time limit"
+        if pending and not was_due:
+            level = {"raised stop": stop, "time limit": None}.get(
+                pending, highest * (100 - plan.trail_pct) / 100)
+            events.append(Event("due", day, price=candle.close, level=level, text=pending))
 
     return_pct = (got + left * last_close) / buy * 100 - 100 - COSTS_PCT
     state = Position(
         tuple(sales), highest, highest_on, stop, raised, pending, tuple(targets), held, last_day,
         last_close,
     )
-    return Exit(reason, sold_on, days, return_pct, state)
+    return Exit(reason, sold_on, days, return_pct, state, tuple(events))
 
 
 def _outside(close: Decimal, opened: Decimal) -> bool:
@@ -447,7 +489,7 @@ def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trad
         result,
         _split("BY BUYING YEAR", "YEAR", plans, by_year),
         _split("BY FIRST CHART", "FIRST CHART", plans, by_chart),
-        _table(f"TRADES ({len(trades)})", [*headings, "NOTE"], numeric, rows),
+        {**_table(f"TRADES ({len(trades)})", [*headings, "NOTE"], numeric, rows), "opens": True},
     ]
 
 
@@ -478,7 +520,10 @@ def _csv_text(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Tr
                "buy_time", "buy_price", "first_stop", "listing_day_high"]
     for plan in plans:
         prefix = plan.name.lower().replace(" ", "_")
-        heading += [f"{prefix}_{name}" for name in ("return_pct", "exit", "exit_date", "days")]
+        heading += [
+            f"{prefix}_{name}"
+            for name in ("return_pct", "exit", "exit_date", "days", "stop_moves_up_at")
+        ]
     writer.writerow([*heading, "also_without_15m_chart", "note"])
     for trade in trades:
         match = trade.match
@@ -489,8 +534,10 @@ def _csv_text(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Tr
             f"{match.entry_at:%Y-%m-%d %H:%M}", match.entry_price, match.stop_loss,
             match.listing_day_high,
         ]
-        for e in trade.exits:
-            row += [f"{e.return_pct:.2f}", e.reason, e.day or "", e.days]
+        for plan, e in zip(plans, trade.exits):
+            moves_up = (match.entry_price * (100 + plan.raise_at_pct) / 100).quantize(
+                Decimal("0.01"), "ROUND_HALF_UP")
+            row += [f"{e.return_pct:.2f}", e.reason, e.day or "", e.days, moves_up]
         same = other.get(company.symbol)
         if same is None:
             also = "no"
@@ -500,6 +547,32 @@ def _csv_text(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Tr
             also = f"{same.entry_at:%Y-%m-%d %H:%M} at {same.entry_price}"
         writer.writerow([*row, also, trade.note])
     return out.getvalue()
+
+
+def _details(plans: tuple[ExitPlan, ...], trade: Trade, quarters: list) -> dict:
+    """What is saved of a trade to say later what happened to it."""
+    match, bought_at = trade.match, trade.match.entry_at
+    holds = []
+    for e in trade.exits:
+        parts, left, gains = in_parts(e.state.sales, match.entry_price, e.day is not None)
+        holds.append({
+            "events": [dump_event(x) for x in with_times(e.events, [quarters], bought_at)],
+            "day": None if e.day is None else e.day.isoformat(),
+            "return_pct": str(e.return_pct), "held": e.state.held,
+            "last_day": None if e.state.last_day is None else e.state.last_day.isoformat(),
+            "parts": parts, "left": left, "gains": gains,
+        })
+    return {
+        "name": match.company.name, "at": bought_at.isoformat(), "price": str(match.entry_price),
+        "stop": str(match.stop_loss), "breakout_day": match.breakout_day,
+        "chart": match.breakouts[0].timeframe.value,
+        "start": match.breakouts[0].start.isoformat(),
+        "story": [dump_event(x) for x in match.story], "plans": [p.name for p in plans],
+        "holds": holds,
+    }
+
+
+RUN_AGAIN = "Run the backtest again to see what happened to its trades."
 
 
 def _slug(strategy: ModuleType) -> str:
@@ -548,7 +621,9 @@ class Backtester:
             self._errors[slug] = f"The saved result in {path.name} cannot be read. Run it again."
             return
         if saved.get("rules") != _rules(strategy):
-            self._errors[slug] = "The saved result was made with earlier rules. Run it again."
+            self._errors[slug] = (
+                "OLDER RULES, RUN AGAIN. The saved result was made with other rules, so it is not "
+                "shown.")
             return
         self._results[slug] = saved
 
@@ -566,6 +641,8 @@ class Backtester:
         if not ready:
             return "Wait for the first scan to finish.", False
         if _slug(strategy) not in self._results:
+            if _slug(strategy) in self._errors:  # it says why there is none, so no second line
+                return "", True
             return (
                 "No backtest has been run yet. The first run takes a few minutes, later ones "
                 "fetch only the missing days.", True
@@ -609,6 +686,45 @@ class Backtester:
             return None
         saved = self._results.get(_slug(report.STRATEGIES[number - 1]))
         return (saved["csv_name"], saved["csv"]) if saved else None
+
+    def details(self, number: int, symbol: str) -> Details | None:
+        """What happened to a trade of the last result, from memory only."""
+        if not 1 <= number <= len(report.STRATEGIES):
+            return None
+        strategy = report.STRATEGIES[number - 1]
+        saved = self._results.get(_slug(strategy))
+        if saved is None:
+            return None
+        kept = saved.get("details", {}).get(symbol)
+        if kept is None:
+            tables = saved["result"]["tables"]
+            if "details" in saved or not any(
+                row[0] == symbol for t in tables if t["title"].startswith("TRADES")
+                for row in t["rows"]
+            ):
+                return None
+            return Details(
+                symbol, "", (), None, (RUN_AGAIN,), (), (), (), TradingCalendar(set(), set()))
+        buy = Decimal(kept["price"])
+        holds = []
+        for plan, hold in zip(strategy.EXIT_PLANS, kept["holds"]):
+            ended = None if hold["day"] is None else date.fromisoformat(hold["day"])
+            holds.append(Held(
+                plan, ((None, plan.raise_at_pct),), tuple(map(load_event, hold["events"])),
+                ended, hold["held"],
+                None if hold["last_day"] is None else date.fromisoformat(hold["last_day"]),
+                tuple(hold["parts"]), tuple(hold["left"]), tuple(hold["gains"]),
+                "" if ended is None
+                else f"{Decimal(hold['return_pct']):+.2f}% after {COSTS_PCT}% costs"))
+        bought = Bought(
+            datetime.fromisoformat(kept["at"]), buy, Decimal(kept["stop"]), kept["breakout_day"],
+            Timeframe(kept["chart"]), datetime.fromisoformat(kept["start"]), "", "")
+        calendar = TradingCalendar(*(
+            {date.fromisoformat(d) for d in saved.get(key, [])}
+            for key in ("holidays", "sessions")))
+        return Details(
+            symbol, kept["name"], tuple(map(load_event, kept["story"])), bought, (),
+            tuple(holds), (), (), calendar)
 
     def start(self, number: int, inputs: Inputs | None) -> str:
         """"" if started, else the reason."""
@@ -686,6 +802,7 @@ class Backtester:
 
         trades: list[Trade] = []
         without: list[Trade] = []
+        details: dict[str, dict] = {}
         left_out: list[str] = []
         doubts: list[str] = []
         for company, raw in loaded:
@@ -707,6 +824,8 @@ class Backtester:
                 continue
             if trade:
                 trades.append(trade)
+                details[company.symbol] = _details(
+                    strategy.EXIT_PLANS, trade, raw[Timeframe.M15])
             # A hole in the 1-hour chart shows only here: above, 15-minute candles fill it.
             also: list[str] = []
             known = trade.note if trade else ""
@@ -761,6 +880,10 @@ class Backtester:
             "most": most,
             "rules": _rules(strategy),
             "result": page,
+            "details": details,
+            "holidays": sorted(d.isoformat() for d in inputs.holidays),
+            # Special sessions, which count towards a time limit.
+            "sessions": sorted(d.isoformat() for d in dates if not weekdays.is_regular_day(d)),
             "csv": _csv_text(strategy.EXIT_PLANS, trades, without),
             "csv_name": f"{_slug(strategy)}-backtest-{now:%Y-%m-%d}.csv",
         }

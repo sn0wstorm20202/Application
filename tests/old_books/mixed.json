@@ -1,0 +1,215 @@
+{
+ "version": 1,
+ "filled_through": "2025-08-10",
+ "unfilled": [],
+ "trades": {
+  "LIVEOPEN": {
+   "name": "LIVEOPEN Ltd",
+   "origin": "LIVE",
+   "saved_at": "2025-08-05T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {}
+  },
+  "LIVEHIGH": {
+   "name": "LIVEHIGH Ltd",
+   "origin": "LIVE",
+   "saved_at": "2025-08-05T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {}
+  },
+  "LIVEFINAL": {
+   "name": "LIVEFINAL Ltd",
+   "origin": "LIVE",
+   "saved_at": "2025-08-05T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {
+    "Shorter hold": {
+     "reason": "stop",
+     "day": "2025-08-07",
+     "days": 2,
+     "note": "",
+     "sales": [
+      {
+       "day": "2025-08-07",
+       "price": "90",
+       "share": "1",
+       "reason": "stop"
+      }
+     ]
+    },
+    "Longer hold": {
+     "reason": "stop",
+     "day": "2025-08-07",
+     "days": 2,
+     "note": "",
+     "sales": [
+      {
+       "day": "2025-08-07",
+       "price": "90",
+       "share": "1",
+       "reason": "stop"
+      }
+     ]
+    }
+   }
+  },
+  "LIVEDUE": {
+   "name": "LIVEDUE Ltd",
+   "origin": "LIVE",
+   "saved_at": "2025-08-05T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {}
+  },
+  "REBOPEN": {
+   "name": "REBOPEN Ltd",
+   "origin": "REBUILT",
+   "saved_at": "2025-08-06T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {}
+  },
+  "REBSOLD": {
+   "name": "REBSOLD Ltd",
+   "origin": "REBUILT",
+   "saved_at": "2025-08-06T14:00:00+05:30",
+   "by_hand": false,
+   "breakout_day": 2,
+   "first_chart": "15m",
+   "breakout_start": "2025-08-05T09:15:00+05:30",
+   "buy_at": "2025-08-05T09:15:00+05:30",
+   "buy_price": "100",
+   "first_stop": "90",
+   "shares": 1000,
+   "notes": [],
+   "factor": "1/1",
+   "witness": [
+    "100.00",
+    "101.00",
+    "99.00",
+    "100.00"
+   ],
+   "after_buy": null,
+   "changed": null,
+   "evening": null,
+   "closed": {
+    "Shorter hold": {
+     "reason": "stop",
+     "day": "2025-08-08",
+     "days": 3,
+     "note": "",
+     "sales": [
+      {
+       "day": "2025-08-08",
+       "price": "90",
+       "share": "1",
+       "reason": "stop"
+      }
+     ]
+    },
+    "Longer hold": {
+     "reason": "stop",
+     "day": "2025-08-08",
+     "days": 3,
+     "note": "",
+     "sales": [
+      {
+       "day": "2025-08-08",
+       "price": "90",
+       "share": "1",
+       "reason": "stop"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

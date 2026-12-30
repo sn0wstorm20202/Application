@@ -1,6 +1,7 @@
 """Candles of completed days from INDmoney, each fetched once and kept in the data folder.
 
-HistoryFeed serves the backtest, LiveFeed the live scan, PaperFeed the paper trades.
+HistoryFeed serves the backtest, LiveFeed the live scan, PaperFeed the paper trades, DayFeed the
+times in the activity of a stock.
 """
 
 from __future__ import annotations
@@ -482,6 +483,16 @@ class LiveFeed(HistoryFeed):
                 pass
         found[Timeframe.D1].sort(key=lambda c: c.start)
         return found
+
+
+class DayFeed(HistoryFeed):
+    """The 15-minute candles of one day, for the time of day of an event. Nothing else."""
+
+    def quarter_hours(self, symbol: str, day: date) -> list[Candle]:
+        start = datetime.combine(day, time(0), IST)
+        rows = self._window(
+            self._scrip_code(symbol), Timeframe.M15, start, start + timedelta(days=1))
+        return [c for c in self._candles(symbol, Timeframe.M15, rows) if c.start.date() == day]
 
 
 class PaperFeed(HistoryFeed):

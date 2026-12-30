@@ -408,7 +408,7 @@ def test_old_prices_that_changed(tmp_path):
 def test_old_prices_that_changed_and_a_restart(tmp_path):
     world = bought(tmp_path, *HELD)
     rescale(world.api, "TEST", Decimal("0.8437"))
-    add_day(world, 4, 100, 101, 95, 100)
+    add_day(world, 4, 92, 94, 91, 93)
     world.go(at(5, "09:00"))
     world.restart()
     world.round()

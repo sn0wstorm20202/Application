@@ -79,6 +79,30 @@ class ExitPlan:
 
 
 @dataclass(frozen=True)
+class Event:
+    """Something that happened to a stock. Prices are not rounded."""
+
+    kind: str
+    day: date
+    chart: Timeframe | None = None  # of the candle that `start` names
+    start: datetime | None = None  # for a touched level: filled in later, if it is known
+    price: Decimal | None = None
+    level: Decimal | None = None
+    before: Decimal | None = None
+    high: Decimal | None = None  # the day's, as the rules read it: to check a looked-up candle
+    low: Decimal | None = None
+    at: datetime | None = None
+    at_open: bool = False
+    both: bool = False  # the stop and a target were both touched that day
+    text: str = ""
+    exact: bool = False  # for a breakout: only the shortest wait had passed, not more
+
+
+# (from this day on, raise at per cent), oldest first; None is from the start.
+Steps = tuple[tuple[date | None, Decimal], ...]
+
+
+@dataclass(frozen=True)
 class Match:
     company: Company
     strategy: str
@@ -97,7 +121,7 @@ class Match:
     entry_expected_at: datetime | None
     entry_at: datetime | None
     entry_price: Decimal | None
-    raise_trigger: Decimal | None
+    raise_triggers: tuple[Decimal, ...] | None  # one for each of the strategy's EXIT_PLANS
     raised_stop: Decimal | None
     target_25: Decimal | None
     target_50: Decimal | None
@@ -109,6 +133,7 @@ class Match:
     last_price: Decimal | None = None  # close of the newest completed candle
     last_price_at: datetime | None = None
     below_high_pct: Decimal | None = None  # of the last price; negative if above
+    story: tuple[Event, ...] = ()  # how it came to the entry
 
 
 def session_open(d: date) -> datetime:

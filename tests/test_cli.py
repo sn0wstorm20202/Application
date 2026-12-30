@@ -252,11 +252,15 @@ def test_web_port_in_use(monkeypatch, capsys):
     def taken(port, monitor):
         raise OSError
 
+    # Free at the first look, taken by another program when the server starts. The real probe
+    # would ask whatever runs on port 8765.
+    looks = iter(["", "other"])
+    monkeypatch.setattr(cli.web, "in_use", lambda port: next(looks))
     monkeypatch.setattr(cli.web, "make_server", taken)
     assert cli.main(["--sample", "--web"]) == 1
     assert capsys.readouterr().out == (
-        "Cannot start the page: port 8765 is already in use. Is it already running? "
-        "Try --web 8766.\n")
+        "Cannot start the page: port 8765 is used by another program. Close that program, or name "
+        "another port, for example --web 8766.\n")
 
 
 def listed_today():

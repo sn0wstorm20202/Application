@@ -11,6 +11,7 @@ only for work in memory and for saving the small file, never during a request.
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 import time as clock
 from collections.abc import Callable, Iterator
@@ -23,6 +24,14 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from scanner import history, report
+from scanner.activity import (
+    Bought,
+    Details,
+    Held,
+    dump_event,
+    load_event,
+    with_times,
+)
 from scanner.backtest import (
     COSTS_PCT,
     FOLDER as BACKTEST_FOLDER,
@@ -51,9 +60,11 @@ from scanner.market import (
     Candle,
     CandleSet,
     Company,
+    Event,
     ExitPlan,
     Match,
     State,
+    Steps,
     Timeframe,
     TradingCalendar,
     candle_end,
@@ -62,7 +73,9 @@ from scanner.market import (
 )
 from scanner.report import Inputs, Scan, money, when
 
-VERSION = 1
+VERSION = 2
+OLD_RAISE_PCT = Decimal(20)  # both holds, before a trade said which rule it uses
+BACKUP = "paper-backup"  # in the data folder, with the day
 AMOUNT = Decimal(100_000)  # for each trade and hold
 PAISE = Decimal("0.01")
 SHARE_PLACES = Decimal("0.0001")  # 1/3 is held a little short, so 27 x 1/3 is 8.999...
@@ -122,6 +135,8 @@ class Closed:
     days: int  # calendar days from the buy day
     note: str
     sales: tuple[Sale, ...]
+    raise_at: Decimal = OLD_RAISE_PCT  # the per cent in force on the day of the sale
+    events: tuple[Event, ...] = ()  # as bought
 
 
 @dataclass(frozen=True)
@@ -177,6 +192,9 @@ class Trade:
     # The last official daily candle that the loaded chart has not reached, so that a restart
     # does not lose it. It never makes a sale final.
     evening: Price | None = None
+    raises: dict[str, Steps] = field(default_factory=dict)  # by the plan's name
+    story: tuple[Event, ...] = ()  # how it came to the buy, as bought
+    diary: tuple[Event, ...] = ()  # what cannot be worked out again, as bought
 
 
 @dataclass(frozen=True)
@@ -222,13 +240,26 @@ def _sale(data: dict) -> Sale:
         _text(data["reason"]))
 
 
+def _events(data: list) -> tuple[Event, ...]:
+    if not isinstance(data, list):
+        raise ValueError("not a list")
+    return tuple(map(load_event, data))
+
+
+def _step(data: list) -> tuple[date | None, Decimal]:
+    since, pct = data
+    return None if since is None else date.fromisoformat(since), _price(pct)
+
+
 def _closed(data: dict) -> Closed:
     sales = tuple(map(_sale, data["sales"]))
     if not sales:
         raise ValueError("a finished hold without a sale")
     return Closed(
         _text(data["reason"]), date.fromisoformat(data["day"]), _whole(data["days"]),
-        _text(data["note"]), sales)
+        _text(data["note"]), sales,
+        _price(data["raise_at"]) if "raise_at" in data else OLD_RAISE_PCT,
+        _events(data.get("events", [])))
 
 
 def _day_price(data: list) -> Price:
@@ -292,19 +323,23 @@ def _trade(symbol: str, data: dict) -> Trade:
     evening = data.get("evening")
     if evening is not None:
         evening = _day_price(evening)
+    raises = {name: tuple(map(_step, steps)) for name, steps in data.get("raises", {}).items()}
+    if not all(raises.values()):
+        raise ValueError("no step")
     return Trade(
         symbol, _text(data["name"]), data["origin"], _moment(data["saved_at"]), data["by_hand"],
         _whole(data["breakout_day"]), Timeframe(data["first_chart"]),
         _moment(data["breakout_start"]), _moment(data["buy_at"]), _price(data["buy_price"]),
         _price(data["first_stop"]), _whole(data["shares"]), tuple(map(_text, data["notes"])),
         factor, witness, {name: _closed(entry) for name, entry in data["closed"].items()},
-        after_buy, changed, evening,
+        after_buy, changed, evening, raises, _events(data.get("story", [])),
+        _events(data.get("diary", [])),
     )
 
 
 def parse(data: dict) -> Book:
     """Raises if anything is not as `dump` writes it."""
-    if data["version"] != VERSION:
+    if data["version"] not in (1, VERSION):
         raise ValueError("another version")
     through = data["filled_through"]
     return Book(
@@ -327,6 +362,15 @@ def dump(book: Book) -> dict:
             "after_buy": None if t.after_buy is None else [str(value) for value in t.after_buy],
             "changed": None if t.changed is None else _changed_dump(t.changed),
             "evening": None if t.evening is None else _day_data(t.evening),
+            "raises": {
+                name: [
+                    [None if since is None else since.isoformat(), str(pct)]
+                    for since, pct in steps
+                ]
+                for name, steps in t.raises.items()
+            },
+            "story": [dump_event(e) for e in t.story],
+            "diary": [dump_event(e) for e in t.diary],
             "closed": {
                 name: {
                     "reason": c.reason, "day": c.day.isoformat(), "days": c.days, "note": c.note,
@@ -335,6 +379,8 @@ def dump(book: Book) -> dict:
                          "reason": s.reason}
                         for s in c.sales
                     ],
+                    "raise_at": str(c.raise_at),
+                    "events": [dump_event(e) for e in c.events],
                 }
                 for name, c in t.closed.items()
             },
@@ -348,7 +394,10 @@ def dump(book: Book) -> dict:
     }
 
 
-def new_trade(match: Match, now: datetime, by_hand: bool = False, notes: list[str] = ()) -> Trade:
+def new_trade(
+    match: Match, now: datetime, by_hand: bool = False, notes: list[str] = (),
+    plans: tuple[ExitPlan, ...] = (),
+) -> Trade:
     """What `match` bought, saved at `now`. LIVE only if that is its buy day."""
     trigger = match.breakouts[0]
     return Trade(
@@ -356,7 +405,64 @@ def new_trade(match: Match, now: datetime, by_hand: bool = False, notes: list[st
         "LIVE" if now.date() == match.entry_at.date() else "REBUILT", now, by_hand,
         match.breakout_day, trigger.timeframe, trigger.start, match.entry_at, match.entry_price,
         match.stop_loss, int(AMOUNT // match.entry_price), (*match.notes, *notes),
+        raises={plan.name: ((None, plan.raise_at_pct),) for plan in plans},
+        story=match.story,
     )
+
+
+# The rule that each trade uses
+
+
+def _steps(plan: ExitPlan, trade: Trade) -> Steps:
+    return trade.raises.get(plan.name, ((None, OLD_RAISE_PCT),))
+
+
+def _raise_at(steps: Steps, day: date) -> Decimal:
+    """The per cent in force on `day`."""
+    return next(pct for since, pct in reversed(steps) if since is None or since <= day)
+
+
+def _raises_from(steps: Steps, day: date) -> set[Decimal]:
+    """The per cent in force on `day` and all later ones: they can still judge its high."""
+    return {_raise_at(steps, day), *(pct for since, pct in steps if since and since > day)}
+
+
+def with_new_rule(book: Book, plans: tuple[ExitPlan, ...], now: datetime) -> Book:
+    """The book with the steps of today's rule. A sale that is final in LIVE keeps its rule."""
+    today = now.date()
+    since = today if now < session_close(today) else today + timedelta(days=1)
+    trades = {}
+    for symbol, trade in book.trades.items():
+        raises = dict(trade.raises)
+        for plan in plans:
+            steps = _steps(plan, trade)
+            if trade.origin == "REBUILT":  # worked out again for its whole life
+                steps = ((None, plan.raise_at_pct),)
+            elif steps[-1][1] != plan.raise_at_pct and plan.name not in trade.closed:
+                steps = (*steps, (since, plan.raise_at_pct))
+            raises[plan.name] = steps
+        trades[symbol] = replace(trade, raises=raises)
+    return replace(book, trades=trades)
+
+
+def _stale(trade: Trade, plan: ExitPlan) -> bool:
+    """A rebuilt hold that was finished under another rule, so it is worked out again."""
+    closed = trade.closed.get(plan.name)
+    return (
+        trade.origin == "REBUILT" and closed is not None and closed.raise_at != plan.raise_at_pct)
+
+
+def _rescale_events(
+    events: tuple[Event, ...], scale: Callable[[Decimal, Fraction], Decimal], factor: Fraction
+) -> tuple[Event, ...]:
+    """The events with every price moved to the other scale."""
+    return tuple(
+        replace(event, **{
+            name: scale(value, factor)
+            for name in ("price", "level", "before", "high", "low")
+            if (value := getattr(event, name)) is not None
+        })
+        for event in events)
 
 
 # Money and the scale of prices
@@ -491,6 +597,32 @@ def _rescaled(
     if day is not None and _settled(bought_on, read_at):
         trade = replace(trade, witness=_ohlc(day))
     return trade, ""
+
+
+# The diary: what cannot be worked out again
+
+
+def _open_check(trade: Trade) -> Event | None:
+    """The CHECK PRICES that has not ended."""
+    last = next((e for e in reversed(trade.diary) if e.kind in ("check", "check_over")), None)
+    return last if last is not None and last.kind == "check" else None
+
+
+def _noted(trade: Trade, *events: Event) -> Trade:
+    return replace(trade, diary=(*trade.diary, *events)) if events else trade
+
+
+def _why_over(trade: Trade, began: Event, daily: list[Candle]) -> str:
+    if any(e.kind == "split" and e.day >= began.day for e in trade.diary):
+        return "INDmoney worked in the bonus or split."
+    if any(
+        candle.start.date() == began.day and _jumps(before.close, candle.open)
+        for before, candle in zip(daily, daily[1:])
+    ):
+        return (
+            f"Nothing was worked in within {YOUNG_JUMP} trading days, so the prices count as "
+            "they are.")
+    return "The old prices fit again."
 
 
 # The state of an open trade
@@ -657,7 +789,7 @@ def _simulate(
 ) -> tuple[Exit, str]:
     """`simulate` for a paper trade, with the note on its buy day. The only call of it here."""
     candles, note = _with_buy_day(trade, candles, today, calendar)
-    return simulate(plan, _bought(trade), candles), note
+    return simulate(plan, _bought(trade), candles, _steps(plan, trade)), note
 
 
 def _before(candles: CandleSet, day: date) -> CandleSet:
@@ -680,15 +812,19 @@ def _sales_as_bought(sales: tuple[Sale, ...], factor: Fraction) -> tuple[Sale, .
     return tuple(replace(sale, price=_as_bought(sale.price, factor)) for sale in sales)
 
 
-def _closing(trade: Trade, found: Exit, daily: list[Candle], calendar: TradingCalendar,
-             yesterday: date, buy_day: str) -> Closed:
+def _closing(plan: ExitPlan, trade: Trade, found: Exit, daily: list[Candle],
+             calendar: TradingCalendar, yesterday: date, buy_day: str,
+             quarters: list[list[Candle]]) -> Closed:
     match = _bought(trade)
     note = " ".join(filter(None, (
         buy_day, _jump(match, [found], daily, _jumps),
         _gaps(match, [found], daily, calendar, yesterday))))
     return Closed(
         found.reason, found.day, found.days, note,
-        _sales_as_bought(found.state.sales, trade.factor))
+        _sales_as_bought(found.state.sales, trade.factor),
+        _raise_at(_steps(plan, trade), found.day),
+        _rescale_events(
+            with_times(found.events, quarters, trade.buy_at), _as_bought, trade.factor))
 
 
 def _open(trade: Trade, plans: tuple[ExitPlan, ...]) -> bool:
@@ -793,6 +929,14 @@ class _Look:
     row: dict = field(default_factory=dict)  # what only the portfolio shows
     advice: str | None = None  # the text at CHECK PRICES
     lacking: bool = False  # a daily candle is missing: not counted either
+    redo: bool = False  # finished under an older rule and not yet worked out again
+    # For the details of the stock only:
+    entry: Closed | None = None  # of a finished hold
+    found: Exit | None = None  # of an open one, on today's scale
+    touched: tuple[Event, ...] = ()
+    jumped: str = ""  # why it is at CHECK PRICES
+    highest: Decimal | None = None  # as the row has it
+    running: date | None = None  # today, if `highest` rests on the running price
 
 
 def _sales_lines(trade: Trade, sales: tuple[Sale, ...], counted: Money) -> list[str]:
@@ -812,14 +956,23 @@ def _notes_of(trade: Trade) -> list[str]:
     return notes
 
 
-def _finished(trade: Trade, closed: Closed) -> _Look:
+def _finished(plan: ExitPlan, trade: Trade, closed: Closed) -> _Look:
     counted = money_of(trade.shares, trade.buy_price, closed.sales, True, trade.buy_price)
-    return _Look(
+    look = _Look(
         trade, counted, "CLOSED", 7, "out",
         _notes_of(trade) + ([closed.note] if closed.note else []),
         exit=f"{closed.reason}, {_day_text(closed.day)}", closed=True,
-        sales=_sales_lines(trade, closed.sales, counted),
+        sales=_sales_lines(trade, closed.sales, counted), entry=closed,
     )
+    if closed.raise_at != plan.raise_at_pct:
+        older = f"+{closed.raise_at.normalize():f}%"
+        if trade.origin == "REBUILT":
+            look.status, look.tone, look.redo = "CLOSED, OLDER RULE", "wait", True
+            look.notes.append(
+                f"Worked out with the older rule ({older}). It is being worked out again.")
+        else:
+            look.notes.append(f"Sold under the older rule ({older})")
+    return look
 
 
 def _quote_candle(
@@ -971,9 +1124,12 @@ def _advice(
         for days in readings
     ]
     raised = all(state.raised for state in states)
-    level = _scaled(trade.buy_price, trade.factor) * (100 + plan.raise_at_pct) / 100
+    buy = _scaled(trade.buy_price, trade.factor)
     borderline = ratio is not None and any(  # rounding to paise may hide that it was reached
-        level - HALF_PAISA / ratio <= d.high / ratio < level for d in either if d.day < today)
+        level - HALF_PAISA / ratio <= d.high / ratio < level
+        for d in either if d.day < today
+        for pct in _raises_from(_steps(plan, trade), d.day)
+        for level in [buy * (100 + pct) / 100])
     differ = len({state.stop for state in states}) > 1
     unsure = differ or not raised and (not complete or borderline or not stop_known)
 
@@ -1191,13 +1347,58 @@ class Paper:
                         "Put back a copy if you have one."
                     )
                 return
-            self._books[slug] = parse(saved)
+            book = parse(saved)
         except Exception:
             self._damaged[slug] = (
                 f"{path.name} is damaged or cannot be read, so no paper trade is shown or saved. "
                 "The file was not changed. Put back a good copy, or move it away and restart to "
                 "rebuild the trades."
             )
+            return
+        self._bring_up_to_date(strategy, slug, book, saved["version"])
+
+    def _bring_up_to_date(
+        self, strategy: ModuleType, slug: str, book: Book, version: int
+    ) -> None:
+        """The first start with a new rule: a backup, then the changed book is saved at once."""
+        new = with_new_rule(book, strategy.EXIT_PLANS, self._clock())
+        if new == book and version == VERSION:
+            self._books[slug] = book
+            return
+        failed = "copied to a backup"
+        try:
+            self._back_up(self._path(slug))
+            failed = "saved with the new rule"
+            if self._save(slug, new):
+                return
+            reason = "OSError"
+        except OSError as error:
+            reason = type(error).__name__
+        unsaved = self._unsaved.pop(slug, None)
+        if unsaved == OTHER_COPY:
+            reason = "another copy of the scanner"
+        elif unsaved:
+            reason = unsaved.partition("(")[2].rstrip(").") or reason
+        self._damaged[slug] = (
+            f"The paper trades could not be {failed} ({reason}), so nothing was changed and they "
+            "are not shown. Free some space and restart.")
+
+    def _back_up(self, book: Path) -> None:
+        """A copy of the paper folder, once for each switch. Raises OSError."""
+        name = f"{BACKUP}-{self._clock():%Y-%m-%d}"
+        present = book.read_bytes()
+        number = 1
+        while (target := self._data / (name if number == 1 else f"{name}-{number}")).exists():
+            kept = target / book.name
+            if kept.is_file() and kept.read_bytes() == present:
+                return  # an earlier start that broke off has made it already
+            number += 1
+        part = target.with_name(f"{target.name}.part")
+        with _folder_lock(self._folder):
+            if part.exists():
+                shutil.rmtree(part)
+            shutil.copytree(self._folder, part, ignore=shutil.ignore_patterns(LOCK_FILE))
+            part.rename(target)
 
     def _save(self, slug: str, book: Book) -> bool:
         """Save the changed copy, and only then put it in place. Never over what another
@@ -1243,6 +1444,17 @@ class Paper:
                 for strategy, slug in self._strategies()
                 for trade in self._books[slug].trades.values()
                 if _open(trade, strategy.EXIT_PLANS)
+            ]
+
+    def _followed_trades(self) -> list[tuple[ModuleType, str, Trade]]:
+        """Those whose candles are needed: the open ones, and those to be worked out again."""
+        with self._lock:
+            return [
+                (strategy, slug, trade)
+                for strategy, slug in self._strategies()
+                for trade in self._books[slug].trades.values()
+                if _open(trade, strategy.EXIT_PLANS)
+                or any(_stale(trade, plan) for plan in strategy.EXIT_PLANS)
             ]
 
     def _track(self, slug: str, symbol: str, **changes) -> Track:
@@ -1330,6 +1542,8 @@ class Paper:
             with self._lock:
                 if inputs is not None:
                     self._inputs = inputs
+                if scan is not None and not self._worked:
+                    self._fill_failed_at = None
                 self._worked = scan is not None
                 if scan is None:
                     return
@@ -1352,7 +1566,7 @@ class Paper:
                 and match.breakout_day <= strategy.MAIN_WINDOW_LAST_DAY
                 and match.company.symbol not in trades
             ):
-                trades[match.company.symbol] = new_trade(match, now)
+                trades[match.company.symbol] = new_trade(match, now, plans=strategy.EXIT_PLANS)
         through = book.filled_through
         yesterday = now.date() - timedelta(days=1)
         # The scan still shows every signal since, so nothing has to be filled in.
@@ -1446,7 +1660,8 @@ class Paper:
             bought_on = match.entry_at.date()
             if now.date() != bought_on or now > session_close(bought_on):
                 return f"{symbol} could be added only until the close of {_day_text(bought_on)}."
-            trades = {**book.trades, symbol: new_trade(match, now, by_hand=True)}
+            made = new_trade(match, now, by_hand=True, plans=strategy.EXIT_PLANS)
+            trades = {**book.trades, symbol: made}
             if not self._save(slug, replace(book, trades=trades)):
                 return self._unsaved[slug]
             self._keep_intraday(self._scan, now.date())
@@ -1489,7 +1704,7 @@ class Paper:
             feed = self._make_feed(self._folder, now, token="none")
         except Exception:
             return
-        for _, slug, trade in self._open_trades():
+        for _, slug, trade in self._followed_trades():
             if trade.changed is not None:  # what was known before the change, not the new files
                 self._track(
                     slug, trade.symbol, unclean=trade.changed.note, changed=trade.changed,
@@ -1542,7 +1757,7 @@ class Paper:
 
         morning = datetime.combine(today, CHECK_AT, IST)
         asked = False
-        for _, slug, trade in self._open_trades():
+        for _, slug, trade in self._followed_trades():
             track = self._track(slug, trade.symbol)
             # What was read before CHECK_AT can still be corrected, also without a new day.
             unread = now >= morning and (track.read_at is None or track.read_at < morning)
@@ -1753,6 +1968,19 @@ class Paper:
                 reached >= found.evening.day or found.factor != trade.factor
             ):
                 found = replace(found, evening=None)
+            now = self._clock()
+            if found.factor != trade.factor:
+                found = _noted(found, Event(
+                    "split", now.date(), at=now, text=f"{trade.factor}>{found.factor}"))
+            elif through is not None:
+                found = _noted(found, *self._corrected(slug, found, daily, now))
+            ended = self._track(slug, symbol).changed or trade.changed
+            if through is not None and ended is not None and _open_check(found) is None:
+                # While it stood, `changed` saved it. From here on the diary does.
+                began = Event("check", ended.since, text=ended.note)
+                found = _noted(found, began)
+                found = _noted(found, Event(
+                    "check_over", now.date(), at=now, text=_why_over(found, began, daily)))
             if through is not None:  # the prices fit again, as INDmoney gives them now
                 found = replace(found, changed=None)
             elif trade.changed is not None:
@@ -1770,6 +1998,40 @@ class Paper:
             self._track(
                 slug, symbol, candles=candles, through=through, unclean="", problem="",
                 failed_at=None, read_at=read_at, changed=None, **changes)
+
+    def _corrected(
+        self, slug: str, trade: Trade, daily: list[Candle], now: datetime
+    ) -> list[Event]:
+        """A candle that was in memory has other prices now, and that changes a trade."""
+        strategy = next(s for s, found in self._strategies() if found == slug)
+        track = self._tracks.get((slug, trade.symbol), Track())
+        old = {c.start.date(): c for c in track.officials}
+        if track.candles is not None:
+            old.update((c.start.date(), c) for c in track.candles[Timeframe.D1])
+        today = now.date()
+        new = [c for c in daily if c.start.date() < today]
+        calendar = self._moment(now).calendar
+        made = []
+        for number, candle in enumerate(new):
+            day = candle.start.date()
+            was = old.get(day)
+            if was is None or day < trade.buy_at.date() or _ohlc(was) == _ohlc(candle):
+                continue
+            for plan in strategy.EXIT_PLANS:
+                if plan.name in trade.closed:
+                    continue
+                states = []
+                for read in (new, [*new[:number], was, *new[number + 1:]]):
+                    state = _simulate(
+                        plan, trade, {**_no_candles(), Timeframe.D1: read}, today, calendar
+                    )[0].state
+                    states.append(
+                        (state.sales, state.stop, state.raised, state.pending, state.highest))
+                if states[0] != states[1]:
+                    made.append(Event(
+                        "corrected", day, price=_as_bought(candle.close, trade.factor),
+                        before=_as_bought(was.close, trade.factor), at=now, text=plan.name))
+        return made
 
     def _close(self, strategy: ModuleType, slug: str) -> None:
         """Save the holds that finished on completed days before today."""
@@ -1794,14 +2056,39 @@ class Paper:
                     self._inputs.holidays, {c.start.date() for c in daily})
                 closed = dict(trade.closed)
                 for plan in strategy.EXIT_PLANS:
-                    if plan.name in closed:
+                    stale = _stale(trade, plan)
+                    if plan.name in closed and not stale:
                         continue
-                    found, _, buy_day = _hold(plan, trade, candles, today, moment.calendar)
+                    # An older result is only replaced by candles that reach its sale.
+                    if stale and (not daily or daily[-1].start.date() < closed[plan.name].day):
+                        continue
+                    found, jump, buy_day = _hold(plan, trade, candles, today, moment.calendar)
                     if found.day is not None and _settled(found.day, track.read_at):
                         closed[plan.name] = _closing(
-                            trade, found, daily, calendar, today - timedelta(days=1), buy_day)
-                if len(closed) != len(trade.closed):
-                    trades[symbol] = replace(trade, closed=closed)
+                            plan, trade, found, daily, calendar, today - timedelta(days=1),
+                            buy_day, self._quarters(symbol, track))
+                    elif stale and found.day is None and jump is None:
+                        del closed[plan.name]  # under the new rule it is still open
+                noted = []
+                known = self._with_officials(track, trade, today)
+                jumped = None
+                if _open(trade, strategy.EXIT_PLANS):
+                    jumped = _young_jump(trade, known, today, moment.calendar)
+                began = _open_check(trade)
+                if jumped and began is None:
+                    noted.append(Event(
+                        "check", jumped, at=now,
+                        text=f"The price jumped overnight on {_day_text(jumped)}."))
+                elif began is not None and not jumped:
+                    noted.append(Event(
+                        "check_over", today, at=now, text=_why_over(trade, began, known)))
+                if trade.origin == "LIVE":
+                    noted += [
+                        Event("final", today, at=now, text=name)
+                        for name in closed if name not in trade.closed
+                    ]
+                if closed != trade.closed or noted:
+                    trades[symbol] = _noted(replace(trade, closed=closed), *noted)
             if trades != book.trades:
                 self._save(slug, replace(book, trades=trades))
 
@@ -1978,7 +2265,8 @@ class Paper:
                     continue
                 prefix = f"{symbol}: "
                 made = new_trade(
-                    trade.match, moment, notes=[line.removeprefix(prefix) for line in problems])
+                    trade.match, moment, notes=[line.removeprefix(prefix) for line in problems],
+                    plans=strategy.EXIT_PLANS)
                 made = replace(made, origin="REBUILT")
                 # As if read at midnight: a sale of yesterday waits for the morning's candle.
                 midnight = datetime.combine(today, time(0), IST)
@@ -1990,7 +2278,8 @@ class Paper:
                         found, _, buy_day = _hold(plan, made, raw, today, weekdays)
                         if found.day is not None and _settled(found.day, midnight):
                             closed[plan.name] = _closing(
-                                made, found, daily, calendar, yesterday, buy_day)
+                                plan, made, found, daily, calendar, yesterday, buy_day,
+                                [raw[Timeframe.M15]])
                     made = replace(made, closed=closed)
                 trades[symbol] = made
             tried = {c.symbol for c in companies} | set(trades)
@@ -2171,7 +2460,7 @@ class Paper:
     def _look(self, plan: ExitPlan, slug: str, trade: Trade, moment: _Now) -> _Look:
         """One trade under one plan now. From memory only."""
         if plan.name in trade.closed:
-            return _finished(trade, trade.closed[plan.name])
+            return _finished(plan, trade, trade.closed[plan.name])
         now = moment.now
         today = now.date()
         symbol = trade.symbol
@@ -2213,11 +2502,11 @@ class Paper:
         position = found.state
         if found.day is not None:
             closed = _closing(
-                trade, found, candles[Timeframe.D1],
+                plan, trade, found, candles[Timeframe.D1],
                 TradingCalendar(
                     calendar.holidays, {c.start.date() for c in candles[Timeframe.D1]}),
-                today - timedelta(days=1), buy_day)
-            look = _finished(trade, closed)
+                today - timedelta(days=1), buy_day, self._quarters(symbol, track))
+            look = _finished(plan, trade, closed)
             held_back = loaded_to < found.day < today  # the chart has not reached that day
             if held_back or not _settled(found.day, track.read_at):
                 look.status, look.tone = "CLOSED, not final", "wait"
@@ -2304,7 +2593,7 @@ class Paper:
 
         # Today's prices so far, only from after the buy.
         high = low = None
-        if official is None and opened is None:
+        if official is None and opened is None and not (track.unclean or jump):
             highs, lows = [], []
             whole = bought_on != today or at_open
             if bought_on == today and trade.after_buy is not None:
@@ -2325,8 +2614,9 @@ class Paper:
         highest, highest_on = position.highest, position.highest_on
         if position.held < 0 and highest < buy:
             highest, highest_on = buy, bought_on
+        running = None
         if high is not None and high > highest:
-            highest, highest_on = high, today
+            highest, highest_on, running = high, today, today
         trail = highest * (100 - plan.trail_pct) / 100
         target = buy * (100 + position.targets[0][0]) / 100 if position.targets else None
         stop = position.stop
@@ -2430,6 +2720,22 @@ class Paper:
         if track.problem:
             notes.append(track.problem)
 
+        touched = []
+        if not check:
+            if low is not None and low <= stop:
+                touched.append(Event("touched", today, price=stop, text="stop"))
+            if high is not None:
+                if not position.raised:
+                    level = buy * (100 + _raise_at(_steps(plan, trade), today)) / 100
+                    if highest >= level:
+                        touched.append(Event("touched", today, price=level, text="raise"))
+                for gain, _ in position.targets:
+                    if high >= buy * (100 + gain) / 100:
+                        touched.append(Event(
+                            "touched", today, price=buy * (100 + gain) / 100, text="target"))
+        jumped = "" if not check else track.unclean or (
+            f"The price jumped overnight on {_day_text(moved[2])}." if moved else "")
+
         advice = None
         if check:
             advice = self._advice_of(
@@ -2473,7 +2779,118 @@ class Paper:
         }
         return _Look(
             trade, counted, status, rank, tone, notes, near=key, check=check, row=row,
-            sales=_sales_lines(trade, sales, counted), advice=advice, lacking=bool(lacking))
+            sales=_sales_lines(trade, sales, counted), advice=advice, lacking=bool(lacking),
+            found=found, touched=tuple(touched), jumped=jumped, highest=highest,
+            running=running)
+
+    # The details of a stock
+
+    def _quarters(self, symbol: str, track: Track) -> list[list[Candle]]:
+        """The 15-minute candles at hand, for the times of day in the activity."""
+        read = {} if self._scan is None else self._scan.read.get(symbol, {})
+        return [
+            [] if track.candles is None else track.candles[Timeframe.M15],
+            read.get(Timeframe.M15, []),
+        ]
+
+    def details(self, number: int, symbol: str) -> Details | None:
+        """What is known of a paper trade, from memory only. None if it is not one."""
+        strategy = report.STRATEGIES[number - 1]
+        slug = _slug(strategy)
+        if not getattr(strategy, "EXIT_PLANS", None) or self._folder is None:
+            return None
+        with self._lock:
+            book = self._books.get(slug)
+            trade = None if book is None else book.trades.get(symbol)
+            if trade is None:
+                return None
+            now = self._clock()
+            moment = self._moment(now)
+            track = self._tracks.get((slug, symbol), Track())
+            quarters = self._quarters(symbol, track)
+            factor = trade.factor
+            looks = [self._look(plan, slug, trade, moment) for plan in strategy.EXIT_PLANS]
+            holds = [
+                self._held(plan, look, quarters)
+                for plan, look in zip(strategy.EXIT_PLANS, looks)
+            ]
+            diary = _rescale_events(trade.diary, _scaled, factor)
+            notes = []
+            if any(look.entry is not None and not look.entry.events for look in looks):
+                notes.append(
+                    "The other events were not kept, because an older version saved this trade.")
+            jumped = next((look.jumped for look in looks if look.jumped), "")
+            if _open_check(trade) is None:
+                stood = track.changed or trade.changed
+                if stood is not None:  # old prices that do not fit, see `changed`
+                    diary = (*diary, Event("check", stood.since, text=stood.note))
+                elif jumped:  # only a quote shows it so far, so nothing is saved
+                    diary = (*diary, Event("check_live", now.date(), text=jumped))
+            # Any share's candle marks a special session, which counts towards the time limit.
+            dates = set().union(*(days for days, _ in self._scan_days.values()), *(
+                {c.start.date() for c in found.candles[Timeframe.D1]}
+                for found in self._tracks.values() if found.candles is not None))
+            size = (
+                f"{_shares_now(trade.shares, factor):,} shares for Rs "
+                f"{_money(trade.shares * trade.buy_price)}")
+            how = (
+                f"Added {'by you with ADD' if trade.by_hand else 'by the app itself'}. "
+                + (f"LIVE: saved on {when(trade.saved_at)}." if trade.origin == "LIVE"
+                   else f"REBUILT: worked out on {when(trade.saved_at)} from old candles."))
+            return Details(
+                symbol, trade.name, _rescale_events(trade.story, _scaled, factor),
+                Bought(
+                    trade.buy_at, _scaled(trade.buy_price, factor),
+                    _scaled(trade.first_stop, factor), trade.breakout_day, trade.first_chart,
+                    trade.breakout_start, size, how),
+                (), tuple(holds), diary, tuple(notes),
+                TradingCalendar(moment.calendar.holidays, dates), trade.shares, factor)
+
+    def _held(self, plan: ExitPlan, look: _Look, quarters: list[list[Candle]]) -> Held:
+        """One hold of a trade, as `_look` sees it, so that the list and the row agree."""
+        trade, factor = look.trade, look.trade.factor
+        entry = look.entry
+        if entry is not None:
+            sales = entry.sales
+            events = _rescale_events(entry.events, _scaled, factor) or tuple(
+                # A sale for a close below the trail, or for the time, is always at an open.
+                Event("sale", s.day, price=_scaled(s.price, factor), text=s.reason,
+                      at_open=s.reason.endswith("trail") or s.reason == "time limit")
+                for s in sales)
+            ended, held, last_day = entry.day, 0, None
+        else:
+            position = look.found.state
+            sales = _sales_as_bought(position.sales, factor)
+            events = look.found.events
+            ended, held, last_day = None, position.held, position.last_day
+        counted = money_of(
+            trade.shares, trade.buy_price, sales, ended is not None, trade.buy_price)
+        parts, left, gains, after = [], [], [], []
+        remaining, booked, shown = trade.shares, Decimal(0), Decimal(0)
+        for sale, sold in zip(sales, counted.sold):
+            remaining -= sold
+            after.append((sale.day, remaining))
+            booked += sold * (sale.price - trade.buy_price)
+            number = _shares_now(sold, factor)
+            words = f"{number:,} share{'' if number == 1 else 's'}"
+            if not sold:
+                words += (
+                    f", because {'half' if sale.share == Decimal('0.5') else 'one third'} of "
+                    f"{_shares_now(trade.shares, factor):,} is no whole share")
+            parts.append(words)
+            number = _shares_now(remaining, factor)
+            left.append(f"{number:,} share{'' if number == 1 else 's'} left" if number else "")
+            gains.append(_signed(_paise(booked) - shown))
+            shown = _paise(booked)
+        result = ""
+        if ended is not None:
+            pct = "" if counted.pct is None else f" ({_signed_pct(counted.pct)})"
+            result = f"{_signed(counted.pnl)}{pct} after costs of {_money(counted.costs)}"
+        return Held(
+            plan, _steps(plan, trade), with_times(events, quarters, trade.buy_at), ended, held,
+            last_day, tuple(parts), tuple(left), tuple(gains), result, look.touched,
+            look.status, look.tone, look.status != "CLOSED, not final",
+            entry is None or bool(entry.events), tuple(after), look.highest, look.running)
 
     def _advice_of(
         self, plan: ExitPlan, trade: Trade, track: Track, moment: _Now, position: Position,
@@ -2504,7 +2921,7 @@ class Paper:
                     certain.append(Price(bought_on, low, high, low, low))
                     either = [d for d in either if d.day != bought_on]
                     raise_at = _scaled(trade.buy_price, trade.factor) * (
-                        100 + plan.raise_at_pct) / 100
+                        100 + min(pct for _, pct in _steps(plan, trade))) / 100
                     stop_known = high < raise_at and not any(
                         moment.calendar.is_trading_day(bought_on + timedelta(days=i))
                         for i in range(1, (changed.since - bought_on).days))
@@ -2610,19 +3027,21 @@ class Paper:
     def _totals(self, name: str, looks: list[_Look]) -> dict:
         looks = [look for look in looks if look.trade.shares]
         closed = [look for look in looks if look.closed]
-        counted = [look for look in looks if not look.check and not look.lacking]
-        wins = sum(1 for look in closed if look.money.pnl > 0)
+        counted = [look for look in looks if not (look.check or look.lacking or look.redo)]
+        judged = [look for look in closed if not look.redo]
+        wins = sum(1 for look in judged if look.money.pnl > 0)
         pnl = _signed(sum((look.money.pnl for look in counted), Decimal(0)))
         for why, left_out in (
             ("CHECK PRICES", sum(look.check for look in looks)),
             ("CANDLE MISSING", sum(look.lacking for look in looks)),
+            ("BEING WORKED OUT AGAIN", sum(look.redo for look in looks)),
         ):
             if left_out:
                 pnl += f" ({left_out} left out, {why})"
         return {
             "name": name, "trades": str(len(looks)), "open": str(len(looks) - len(closed)),
             "closed": str(len(closed)),
-            "win_rate": f"{Decimal(wins * 100) / len(closed):.1f}%" if closed else None,
+            "win_rate": f"{Decimal(wins * 100) / len(judged):.1f}%" if judged else None,
             "pnl": pnl,
         }
 
@@ -2722,9 +3141,15 @@ class Paper:
                 else:
                     book = self._books[slug]
                     entry["error"] = self._unsaved.get(slug)
+                    redo = sum(
+                        any(_stale(trade, plan) for plan in strategy.EXIT_PLANS)
+                        for trade in book.trades.values())
+                    again = "" if not redo else (
+                        f"{redo} rebuilt trade{' is' if redo == 1 else 's are'} being worked out "
+                        "again with the new rule.")
                     entry["message"] = self._filling or " ".join(dict.fromkeys(filter(None, (
                         self._lost.get(slug), self._fill_problem, self._problem,
-                        self._quote_problem, self._closed_note(moment)))))
+                        self._quote_problem, again, self._closed_note(moment)))))
                     entry["labels"] = list(LABELS)
                     if book.unfilled:
                         entry["labels"].append(

@@ -1009,7 +1009,7 @@ def test_a_second_strategy_with_its_own_exit_plans(tmp_path, monkeypatch, plans)
     assert trades["numeric"] == [2, 4, *range(5, 5 + 2 * n, 2)]
     name, text = run.tester.csv(2)
     assert name == "second-way-backtest-2025-09-01.csv" and run.tester.csv(1) is None
-    assert len(next(csv.reader(io.StringIO(text)))) == 11 + 4 * n
+    assert len(next(csv.reader(io.StringIO(text)))) == 11 + 5 * n
     assert run.new().csv(2) == (name, text)
 
 
@@ -1346,5 +1346,6 @@ def test_a_result_made_with_other_rules_is_not_shown(tmp_path, monkeypatch, chan
     run.tester = run.new()
     state = run.tester.state(True)[0]
     assert state["result"] is None and run.tester.csv(1) is None and state["can_run"]
-    assert state["error"] == "The saved result was made with earlier rules. Run it again."
+    assert state["error"] == (
+        "OLDER RULES, RUN AGAIN. The saved result was made with other rules, so it is not shown.")
     assert run.go()["error"] is None

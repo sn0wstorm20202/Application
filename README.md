@@ -3,6 +3,8 @@
 Reads market data from INDmoney or from CSV files and prints only the companies that match the IPO Breakout
 strategy, each labelled by state. It places no orders and is not investment advice.
 
+The complete rules of the strategy, enough to build it from, are in [IPO.md](IPO.md).
+
 | State | Meaning |
 |---|---|
 | Confirmed signal | Entry price, stop loss and targets are known |
@@ -25,6 +27,35 @@ day, so nothing is shown after day 69. A main-window signal is followed as a pap
 (see "Trade setups and portfolio"). While a company waits for a breakout, the app shows how far its
 last price is below the listing-day high and lists the nearest first.
 
+## Daily use
+
+One command, one address:
+
+```
+.venv\Scripts\python.exe -m scanner --live --web
+```
+
+Open http://127.0.0.1:8765/ . The token of INDmoney ends at 07:00 IST every day, so put a new one in
+`.env` first (see "Live data from INDmoney"). Stop with Ctrl+C. If the app is started while it
+already runs, it prints `The scanner is already running at http://127.0.0.1:8765/` and ends. It never
+starts on another port by itself.
+
+## Selling
+
+Each signal is followed under two exit plans, the SHORTER HOLD and the LONGER HOLD. Per cent are of the
+buy price.
+
+| | Shorter hold | Longer hold |
+|---|---|---|
+| First stop | 10% below the listing-day high | the same |
+| Stop moves to 1% above the buy price once price has reached | +12% | +20% |
+| Sell at +25% | half | one third |
+| Sell at +50% | the other half | nothing |
+| Trail: sell at the next open after a daily close this far under the highest high | 15% | 25% |
+| Time limit | 120 trading days | none |
+
+The raised stop works from the next trading day.
+
 ## Setup
 
 Windows, Python 3.12. The scanner itself uses only the standard library; `requirements.txt`
@@ -35,7 +66,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Commands
+## Other commands
 
 ```
 .venv\Scripts\python.exe -m scanner --sample
@@ -213,6 +244,41 @@ is shown with 0 shares and is in no total.
   RUN BACKTEST waits meanwhile. After more than 8 trading days closed, the next start looks for the
   missed buys the same way. Companies that could not be tested are named on the page and tried once at
   each start.
+
+## The details of a stock
+
+A click on a stock opens its details in LIVE, TRADE SETUPS, PORTFOLIO and in the BACKTEST list of
+trades. Three blocks:
+
+- **ENTRY:** when and why it was bought, or what is still missing.
+- **EXIT:** each selling rule with its real price, as waiting, done or not used.
+- **ACTIVITY:** everything that happened, newest first: listed, fall, breakout, buy, raised stop, sales,
+  new highest highs (joined; a button shows each day), splits, `CHECK PRICES`, corrected candles.
+
+EXIT and ACTIVITY follow the SHORTER HOLD / LONGER HOLD switch.
+
+The rules use the daily candle. **The time of day is extra information** and never changes a price, a
+sale or a result. It is the first 15-minute candle of that day that reached the level. Where it is not
+known the list says so: before August 2024 there are no 15-minute candles, and they may not reach the
+level of the daily candle. For an older day INDmoney is asked once, in the background, and the answer
+is kept in `data/event_candles`; until then the list says that the time is being looked up.
+
+In the BACKTEST the sales are shown as parts of the position, as its table counts them; the paper views
+count whole shares. A backtest result saved by an older version has no details: run it again.
+
+## Saved trades and a changed selling rule
+
+Each paper trade keeps which raised-stop rule it uses. On the first start with a new rule:
+
+- the app first copies `data/paper` to `data/paper-backup-YYYY-MM-DD`;
+- a REBUILT trade is worked out again with the new rule, also a finished one. Until then its row says
+  `CLOSED, OLDER RULE` and it is in no total;
+- a LIVE trade that is still open keeps the old rule for the days before, and gets the new one from the
+  next completed daily candle. No sale is booked in the past;
+- a LIVE sale that is final stays, with the note `Sold under the older rule (+20%)`.
+
+An older version of the app refuses the new file and changes nothing. To go back, put the backup folder
+back in place of `data/paper`.
 
 ## CSV formats
 

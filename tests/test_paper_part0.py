@@ -47,7 +47,7 @@ def unread_day(tmp_path, day4, day5=(99, 100, 95, 96), ratio=CLEANLESS):
     ((95, 103, 94, 100), (99, 100, 95, 96), EITHER + UNKNOWN),
     ((95, 103, 94, 100), (105, 108, 103, 106), EITHER + UNKNOWN),
     # In neither reading.
-    ((95, 100, 94, 96), (99, 100, 95, 96), FIRST + NOT_HIT),
+    ((92, 94, 91, 93), (92, 94, 91, 93), FIRST + NOT_HIT),
     # Under the first stop on a day that was traded after the change for certain.
     ((95, 103, 94, 100), (99, 100, 85, 96), EITHER + UNKNOWN),
 ])

@@ -195,8 +195,8 @@ def history_of(rng):
     """Days 4 on as traded. From the ex-day on the older ones are given on another scale."""
     days, last = {}, 105.0
     for n in range(4, rng.randint(6, 16)):
-        opened = round(min(110, max(86, last * (1 + rng.uniform(-0.05, 0.05)))), 2)
-        close = round(min(112, max(84, opened * (1 + rng.uniform(-0.05, 0.05)))), 2)
+        opened = round(min(108, max(86, last * (1 + rng.uniform(-0.05, 0.05)))), 2)
+        close = round(min(108, max(84, opened * (1 + rng.uniform(-0.05, 0.05)))), 2)
         low = round(min(opened, close) * (1 - rng.uniform(0, 0.03)), 2)
         high = round(max(opened, close) * (1 + rng.uniform(0, 0.03)), 2)
         days[n] = (opened, high, low, close)

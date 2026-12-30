@@ -57,6 +57,17 @@ td.detail { padding: 4px 6px 8px 30px; white-space: normal; background: #0A0A0A;
 .detail thead th { position: static; }
 .negative { color: #FF5A4F; }
 
+/* ENTRY, EXIT and ACTIVITY of an opened stock. */
+.act { margin-top: 4px; white-space: normal; }
+.act h4 { display: inline-block; margin: 6px 0 2px; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
+.act table { width: auto; max-width: 100%; }
+.act .wrap { min-width: 11ch; }
+.act .holds { display: flex; gap: 8px; }
+.act .holds button { padding: 0 8px; }
+.act .holds button[aria-pressed="true"] { background: #F7941D; color: #000000; }
+.act button.days { color: #5CC8E8; }
+.act.stuck { position: sticky; left: 30px; width: fit-content; max-width: calc(100vw - 80px); }
+
 .signal { color: #35D05A; }
 .wait { color: #FFA028; }
 .watch { color: #5CC8E8; }
@@ -106,11 +117,13 @@ body.down .band, body.down .band .box, body.down .news { background: #1E1E1E; }
 body.down section h2, body.down section h3, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
 body.down .band button[aria-pressed="true"] { background: #4A4A4A; }
 body.down #run { background: #1E1E1E; }
-body.down #paper-holds button[aria-pressed="true"] { background: #4A4A4A; }
+body.down #paper-holds button[aria-pressed="true"], body.down .act .holds button[aria-pressed="true"] { background: #4A4A4A; }
 
 @media (max-width: 899px) {
   body { display: block; height: auto; overflow: visible; }
   #signals-panel, .news { max-height: none; }
   .scroll { overflow: visible; overflow-x: auto; }
   #paper-panel .scroll { flex: none; }  /* else no height at all without that of the window */
+  .act td { white-space: normal; }
+  .act .wrap { min-width: 8ch; }
 }

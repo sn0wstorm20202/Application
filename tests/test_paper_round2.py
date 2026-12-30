@@ -197,7 +197,7 @@ def test_old_prices_that_changed_count_only_from_the_change_on(tmp_path):
     """The buy day's low is 83 on the new scale, but it was 99 when it was traded."""
     world = bought(tmp_path, *HELD, now=at(4, "08:00"))
     unclean(world)
-    add(world, 4, 95, 97, 94, 96)
+    add(world, 4, 92, 94, 91, 93)
     world.go(at(5, "09:00"))
     assert NOT_HIT in row(world)["check"]
 

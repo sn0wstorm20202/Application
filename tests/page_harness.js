@@ -62,11 +62,24 @@ const context = {
   clearTimeout(t) { timeouts = timeouts.filter((other) => other !== t); },
   setInterval(run) { everySecond = run; },
   fetch(url, options) {
+    if (url.indexOf("/api/activity/") === 0) return activity(url, options.signal);
     if (options.method !== "POST") return reply(options.signal);
     posted.push({url, headers: options.headers, mode: options.mode || null});
     return postReply();
   },
 };
+
+// The answer to /api/activity/: from "activity" of the input by address, else 404.
+let activityAnswers = answer.activity || {};
+let activityDown = false;
+const asked = [];
+function activity(url) {
+  asked.push(url);
+  if (activityDown) return Promise.reject(new Error("refused"));
+  const found = activityAnswers[url];
+  return Promise.resolve(found
+    ? {status: 200, json: () => Promise.resolve(found)} : {status: 404});
+}
 
 const good = (state) => () => Promise.resolve({status: 200, json: () => Promise.resolve(state)});
 const settle = () => new Promise((done) => setImmediate(done));
@@ -271,6 +284,98 @@ async function refusedAdd() {
   seen.after_refused_add = {text: byId("paper-text").textContent};
 }
 
+// The details of an opened stock in all four views. "details" of the input names what to open;
+// "activity" are the answers by address, "later" those of a second round.
+async function details() {
+  const what = answer.details;
+  const view = (number) => byId("strategies").children[0].children[number];
+  const buttons = (id) => byId(id).querySelectorAll("button");
+  const named = (id, key) => buttons(id).find((b) => b.getAttribute("data-key") === key);
+  const click = async (id, key) => { named(id, key).click(); await settle(); };
+  function lookAt(name) {
+    seen[name] = {asked: asked.slice(), alarms: byId("alarms").textContent,
+      down: document.body.classList.contains("down"),
+      focused: document.activeElement && document.activeElement.getAttribute("data-key")};
+    for (const id of ["signals", "ipos", "backtest", "setups", "portfolio"]) {
+      seen[name][id] = byId(id).textContent;
+      seen[name][id + "_scroll"] = byId(id).scrollTop;
+      seen[name][id + "_pressed"] = buttons(id)
+        .filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+      seen[name][id + "_buttons"] = buttons(id).map((b) => b.getAttribute("data-key"));
+    }
+  }
+  await next(good(answer));
+  lookAt("start");
+  await click("ipos", "ipo " + what.slug);
+  lookAt("ipo");
+  const signal = "signal 1 " + what.signal;
+  await click("signals", signal);
+  lookAt("signal");
+  await click("signals", "hold " + signal + " Longer hold");
+  lookAt("signal_longer");
+  await click("signals", "hold " + signal + " Shorter hold");
+  view(2).click();
+  await settle();
+  const trade = "backtest 1 " + what.backtest;
+  await click("backtest", trade);
+  lookAt("backtest");
+  await click("backtest", "hold " + trade + " Longer hold");
+  lookAt("backtest_longer");
+  await click("backtest", "hold " + trade + " Shorter hold");
+  const days = buttons("backtest").find((b) => b.getAttribute("data-key").startsWith("days "));
+  const key = days.getAttribute("data-key");
+  days.click();
+  named("backtest", key).focus();
+  byId("backtest").scrollTop = 40;
+  await settle();
+  lookAt("days");
+  await next(good(answer));
+  lookAt("refreshed");
+  view(3).click();
+  await settle();
+  await click("setups", "1 " + what.row);
+  byId("setups").scrollTop = 50;
+  named("setups", "1 " + what.row).focus();
+  lookAt("setups");
+  view(4).click();
+  await settle();
+  lookAt("portfolio");
+  view(3).click();
+  await settle();
+  activityAnswers = what.later;
+  await next(good(answer));
+  lookAt("later");
+  activityDown = true;
+  await next(good(answer));
+  lookAt("failed");
+  activityDown = false;
+  await next(() => Promise.reject(new Error("refused")));
+  lookAt("down");
+  activityAnswers = {};
+  await next(good(answer));
+  lookAt("gone");
+  await next(good({...answer, preview: "TEST PREVIEW, saved data"}));
+  lookAt("preview");
+  await next(() => Promise.reject(new Error("refused")));
+  lookAt("preview_down");
+}
+
+// PORTFOLIO on the longer hold with one row opened, then two good answers. "longer" of the
+// input names the row.
+async function longerPortfolio() {
+  byId("strategies").children[0].children[4].click();
+  await next(good(answer));
+  byId("paper-holds").children[1].click();
+  await settle();
+  byId("portfolio").querySelectorAll("button")
+    .find((b) => b.getAttribute("data-key") === answer.longer.row).click();
+  await settle();
+  seen.opened = asked.slice();
+  await next(good(answer));
+  await next(good(answer));
+  seen.refreshed = asked.slice();
+}
+
 async function next(how) {   // fire the 5 second timer and let the answer arrive
   reply = how;
   const poll = timeouts.filter((t) => t.ms === 5000).pop();
@@ -283,6 +388,16 @@ async function next(how) {   // fire the 5 second timer and let the answer arriv
   reply = good(answer);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), context);
   await settle();
+  if (answer.longer) {
+    await longerPortfolio();
+    process.stdout.write(JSON.stringify(seen));
+    return;
+  }
+  if (answer.details) {
+    await details();
+    process.stdout.write(JSON.stringify(seen));
+    return;
+  }
   if (answer.paper) {
     await (answer.paper.refuse ? refusedAdd() : papers());
     process.stdout.write(JSON.stringify(seen));

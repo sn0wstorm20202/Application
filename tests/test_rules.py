@@ -14,7 +14,7 @@ from scanner.ipo_breakout import find_match
 from scanner.market import State, Timeframe, TradingCalendar, build_candle_set
 
 from scanner.ipo_breakout import BELOW_RANGE_NOTE as NOTE
-from scanner.ipo_breakout import GAP_NOTE, HOURLY_HIGH_NOTE, ONE_PRICE_NOTE
+from scanner.ipo_breakout import GAP_NOTE, HIGH_NOTES, ONE_PRICE_NOTE
 
 
 def signal_at(entry_open, now=None):
@@ -46,7 +46,7 @@ def test_case1_aditya_infotech_levels():
     assert match.entry_at == at(date(2025, 8, 7), "09:15")
     assert match.stop_loss == D("993.60")
     assert match.raised_stop == D("1146.50")
-    assert match.raise_trigger == D("1362.18")
+    assert match.raise_triggers == (D("1271.37"), D("1362.18"))
     assert match.target_25 == D("1418.94")
     assert match.target_50 == D("1702.73")
     assert (match.buy_low, match.buy_high) == (D("1104.00"), D("1236.48"))
@@ -288,9 +288,11 @@ def test_search_starts_after_the_first_candle_with_the_days_high():
     assert run(at(2, "09:15"), m15=bars)[0] is None
 
 
-def test_chart_without_listing_day_candles_starts_from_day_2():
-    match, _ = run(at(2, "11:15"), m15=below(2, "09:15", 8))
-    assert match.setup_done_at == at(2, "11:00")
+def test_chart_without_listing_day_candles_gives_no_setup():
+    match, problems = run(at(2, "11:15"), m15=below(2, "09:15", 8))
+    assert match is None
+    assert ("TEST: no listing-day candles in the 15m data, so no signal is given from it."
+            in problems)
 
 
 # --- Case 6 is in test_candles.py --------------------------------------------------
@@ -598,7 +600,7 @@ def test_high_from_15m_needs_a_full_listing_day_from_10():
              *full_day(1, "10:30")]
     match, _ = run(at(2, "09:15"), m15=day_1, d1=[])
     assert match.listing_day_high == D("1000")
-    assert match.notes == []
+    assert match.notes == [HIGH_NOTES[Timeframe.M15]]
 
     for lost in ("10:00", "10:15", "15:15"):
         holed = [c for c in day_1 if c.start != at(1, lost)]
@@ -613,7 +615,7 @@ def test_1_hour_data_alone_is_enough_and_noted():
     match, _ = run(at(2, "09:15"), h1=hours, d1=[])
     assert match.state is State.SETUP_FORMED
     assert match.listing_day_high == D("1000")
-    assert match.notes == [HOURLY_HIGH_NOTE]
+    assert match.notes == [HIGH_NOTES[Timeframe.H1]]
     assert run(at(2, "09:15"), h1=hours[:3] + hours[4:], d1=[])[0] is None
 
 
@@ -710,12 +712,14 @@ def test_the_high_comes_from_15m_before_1h():
              *[h1(1, f"{h}:15", 975, 980, 960, 975) for h in range(10, 16)]]
     match, _ = run(at(2, "09:15"), m15=[peak15(), *full_day(1, "09:30")], h1=hours, d1=[])
     assert match.listing_day_high == D("1000")
-    assert match.notes == []
+    assert match.notes == [HIGH_NOTES[Timeframe.M15]]
 
 
-def test_gap_note_when_the_trigger_chart_has_no_listing_day():
+def test_a_chart_without_listing_day_candles_gives_no_breakout():
     bars = [*below(2, "09:15", 8), breakout15(n=2, hhmm="11:15")]
-    assert run(at(2, "11:30"), m15=bars)[0].notes == [GAP_NOTE]
+    match, problems = run(at(2, "11:30"), m15=bars)
+    assert match is None
+    assert any("no listing-day candles in the 15m data" in line for line in problems)
 
 
 def test_the_search_starts_after_the_first_of_two_equal_highs():

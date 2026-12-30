@@ -169,7 +169,7 @@ def match(symbol="TEST", n=2, hhmm="09:15", price="100", stop="90", breakout_day
         deepest_fall_pct=Decimal(4), data_through=at(n, "15:30"),
         breakouts=[Breakout(M15, at(n, "09:15"), at(n, "09:30"), price, price)],
         buy_low=price, buy_high=price, stop_loss=stop, entry_expected_at=at(n, hhmm),
-        entry_at=at(n, hhmm), entry_price=price, raise_trigger=price, raised_stop=price,
+        entry_at=at(n, hhmm), entry_price=price, raise_triggers=(price, price), raised_stop=price,
         target_25=price, target_50=price, stop_hit_at=None, skip_reason=None, notes=list(notes),
         breakout_day=breakout_day, shown_until=day(20), last_price=price,
         last_price_at=at(n, "15:30"), below_high_pct=Decimal(0))
@@ -398,6 +398,7 @@ def test_todays_candle_from_the_quote(tmp_path):
 def without_times(saved):
     for trade in saved["trades"].values():
         del trade["saved_at"]
+        del trade["diary"]  # it holds the times at which the app noticed something
     return saved
 
 
@@ -844,7 +845,7 @@ def test_every_status_and_their_order(tmp_path):
         "CHECK": [flat, (50, 51, 49, 50)],
         "SELL": [flat, (105, 110, 92, 93)],
         "STOP": [flat, (100, 101, 98, 100)],
-        "BELOW": [flat, (105, 115, 104, 110)],
+        "BELOW": [flat, (105, 111, 104, 110)],
         "TARGET": [flat, (105, 115, 104, 112)],
         "NEAR": [flat, (100, 106, 95, 96)],
     }
@@ -859,7 +860,7 @@ def test_every_status_and_their_order(tmp_path):
     world.quote("CHECK", 50, high=51, low=49)
     world.quote("SELL", 93, high=94, low=92)
     world.quote("STOP", 95, high=101, low=89, opened=100)
-    world.quote("BELOW", 96, high=108, low=95, opened=108)
+    world.quote("BELOW", 94, high=108, low=93, opened=108)
     world.quote("TARGET", 122, high=126, low=111, opened=112)
     world.quote("NEAR", 92, high=97, low=91, opened=96)
     world.paper.refresh_quotes()
@@ -868,7 +869,7 @@ def test_every_status_and_their_order(tmp_path):
         ("CHECK", "CHECK PRICES", "warn"),
         ("SELL", "SELL AT NEXT OPEN: 15% trail, opened at 93.00, provisional", "warn"),
         ("STOP", "STOP TOUCHED TODAY, provisional", "warn"),
-        ("BELOW", "BELOW TRAIL LEVEL, sold only if today's close is below 97.75", "wait"),
+        ("BELOW", "BELOW TRAIL LEVEL, sold only if today's close is below 94.35", "wait"),
         ("TARGET", "TARGET TOUCHED TODAY, provisional", "signal"),
         ("NEAR", "NEAR trail level 2.11%, stop 2.22%", "wait"),
         ("HOLD", "HOLD", ""),

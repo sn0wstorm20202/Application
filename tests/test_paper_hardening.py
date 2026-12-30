@@ -62,7 +62,7 @@ def test_the_filling_in_leaves_a_trade_of_the_scan_as_it_is(tmp_path):
 
 
 @pytest.mark.parametrize("field, value", [
-    ("version", 2), ("buy_price", "NaN"), ("buy_price", "-1"), ("buy_price", "0"),
+    ("version", 3), ("buy_price", "NaN"), ("buy_price", "-1"), ("buy_price", "0"),
     ("first_stop", "Infinity"), ("shares", -1), ("saved_at", "2025-08-05T14:00:00")])
 def test_a_whole_file_with_one_wrong_value_is_damaged(tmp_path, field, value):
     world = bought(tmp_path, 100)

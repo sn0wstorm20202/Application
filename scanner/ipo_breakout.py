@@ -16,6 +16,7 @@ from scanner.market import (
     Candle,
     CandleSet,
     Company,
+    Event,
     ExitPlan,
     Match,
     State,
@@ -41,7 +42,6 @@ LAST_BREAKOUT_DAY = 60
 SHOWN_DAYS = 9  # trading days after the breakout's day, for which a result is shown
 MAX_ENTRY_ABOVE_PCT = Decimal("12")
 STOP_BELOW_PCT = Decimal("10")
-RAISE_TRIGGER_PCT = Decimal("20")
 RAISED_STOP_PCT = Decimal("1")
 FIRST_TARGET_PCT = Decimal("25")
 SECOND_TARGET_PCT = Decimal("50")
@@ -49,17 +49,19 @@ SECOND_TARGET_PCT = Decimal("50")
 # Exit plans: printed with a signal, followed in the backtest and by the paper trades.
 SHORT_TRAIL_PCT = Decimal("15")
 SHORT_MAX_TRADING_DAYS = 120
+SHORT_RAISE_PCT = Decimal("12")
 LONG_TRAIL_PCT = Decimal("25")
+LONG_RAISE_PCT = Decimal("20")
 EXIT_PLANS = (
     ExitPlan(
         "Shorter hold",
         ((FIRST_TARGET_PCT, Decimal("0.5")), (SECOND_TARGET_PCT, Decimal("0.5"))),
-        RAISE_TRIGGER_PCT, RAISED_STOP_PCT, SHORT_TRAIL_PCT, SHORT_MAX_TRADING_DAYS,
+        SHORT_RAISE_PCT, RAISED_STOP_PCT, SHORT_TRAIL_PCT, SHORT_MAX_TRADING_DAYS,
     ),
     ExitPlan(
         "Longer hold",
         ((FIRST_TARGET_PCT, Decimal(1) / 3),),
-        RAISE_TRIGGER_PCT, RAISED_STOP_PCT, LONG_TRAIL_PCT, None,
+        LONG_RAISE_PCT, RAISED_STOP_PCT, LONG_TRAIL_PCT, None,
     ),
 )
 
@@ -71,7 +73,10 @@ LATE_FEED = timedelta(minutes=15)  # how late a finished candle may arrive
 
 BELOW_RANGE_NOTE = "Opened below the buy range. The PDF still buys at this open."
 ONE_PRICE_NOTE = "One price only, may be locked at the circuit. Check that you can buy."
-HOURLY_HIGH_NOTE = "Listing-day high taken from 1-hour candles."
+HIGH_NOTES = {  # no official daily candle of the listing day
+    Timeframe.M15: "Listing-day high taken from 15-minute candles.",
+    Timeframe.H1: "Listing-day high taken from 1-hour candles.",
+}
 GAP_NOTE = "Candles missing, check the chart."
 
 
@@ -115,8 +120,7 @@ def _listing_day_high(candles: CandleSet, listing: date) -> tuple[Decimal | None
             s for s in session_starts(listing, tf) if candle_end(s, tf).time() > LISTING_TRADE_START
         }
         if needed <= {c.start for c in charts[tf]}:
-            notes = [HOURLY_HIGH_NOTE] if tf is Timeframe.H1 else []
-            return max(c.high for c in charts[tf]), notes
+            return max(c.high for c in charts[tf]), [HIGH_NOTES[tf]]
     return None, []
 
 
@@ -142,10 +146,25 @@ def _search_range(
 ) -> list[Candle]:
     """Completed candles that may count towards the setup on this chart."""
     done = [c for c in candles if c.complete and c.start.date() >= listing]
-    peak = None if tf is Timeframe.D1 else _peak_start(candles, listing)
-    if peak is None:
+    if tf is Timeframe.D1:
         return [c for c in done if c.start.date() > listing]
-    return [c for c in done if c.start > peak]
+    peak = _peak_start(candles, listing)
+    # Without a listing-day candle the start is not known: do not guess that chart.
+    return [] if peak is None else [c for c in done if c.start > peak]
+
+
+def _not_started(symbol: str, listing: date, candles: CandleSet) -> list[str]:
+    """A line for the intraday charts that have candles, but none of the listing day."""
+    charts = [
+        tf.value for tf in (Timeframe.M15, Timeframe.H1)
+        if candles[tf] and _peak_start(candles[tf], listing) is None
+    ]
+    if not charts:
+        return []
+    return [
+        f"{symbol}: no listing-day candles in the {' and '.join(charts)} data, so no signal is "
+        "given from it."
+    ]
 
 
 def _read_chart(
@@ -154,11 +173,13 @@ def _read_chart(
     high: Decimal,
     listing: date,
     calendar: TradingCalendar,
+    told: list[Event] | None = None,
 ) -> tuple[datetime | None, Breakout | None, bool]:
     """(setup completed at, breakout, finished) for one chart, in the order it was backtested.
 
     The first close above the high decides the chart. If the setup was not
     ready by then, the chart is finished and returns (None, None, True).
+    What happened on the way is added to `told`; it decides nothing.
     """
     fall_line = _above(high, -SETUP_FALL_PCT)
     # A 1-hour candle counts 60 minutes, including the short 15:15 one.
@@ -167,6 +188,19 @@ def _read_chart(
     seen = 0
     lowest: Decimal | None = None
     done_at: datetime | None = None
+    told = [] if told is None else told
+    fell: datetime | None = None  # the first candle with a low at or below the line
+    lowest_at: datetime | None = None
+
+    def answer(setup: datetime | None, breakout: Breakout | None, finished: bool) -> tuple:
+        if lowest is not None:
+            told.append(Event(
+                "low" if fell is None else "fell", (fell or lowest_at).date(), tf, fell,
+                price=lowest, level=fall_line, at=lowest_at))
+        if setup is not None:
+            told.append(Event("ready", setup.date(), tf, at=setup))
+        return setup, breakout, finished
+
     days: dict[date, int] = {}  # counted once for each date: a chart can have 1,500 candles
     for c in _search_range(candles, tf, listing):
         on = c.start.date()
@@ -182,18 +216,76 @@ def _read_chart(
         if c.close_known and c.close > high and day >= FIRST_BREAKOUT_DAY:
             # The breakout candle's own low does not count towards the 3% fall.
             if not long_enough or lowest is None or lowest > fall_line:
-                return None, None, True
+                if lowest is None or lowest > fall_line:
+                    why = f"before price had fallen {SETUP_FALL_PCT}%"
+                elif tf is Timeframe.D1:
+                    why = "before a full day had passed"
+                else:
+                    why = f"before {SETUP_MIN_INTRADAY // timedelta(hours=1)} hours had passed"
+                told.append(Event("finished", on, tf, c.start, price=c.close, text=why))
+                return answer(None, None, True)
             if c.close > c.open and c.open_known:  # green, and its real open is known
-                return done_at or c.start, Breakout(tf, c.start, c.end, c.open, c.close), False
+                told.append(Event(
+                    "breakout", on, tf, c.start, price=c.close, at=c.end, text=str(day),
+                    exact=timedelta(minutes=minutes) == SETUP_MIN_INTRADAY))
+                return answer(
+                    done_at or c.start, Breakout(tf, c.start, c.end, c.open, c.close), False)
+            if c.close <= c.open:
+                told.append(Event(
+                    "red", on, tf, c.start, price=c.close,
+                    text="flat" if c.close == c.open else ""))
         seen += 1
-        lowest = c.low if lowest is None else min(lowest, c.low)
+        if lowest is None or c.low < lowest:
+            lowest, lowest_at = c.low, c.start
+        if fell is None and c.low <= fall_line:
+            fell = c.start
         if tf is Timeframe.D1:
             ready = seen >= SETUP_MIN_DAILY_CANDLES
         else:
             ready = timedelta(minutes=minutes + minutes_each) >= SETUP_MIN_INTRADAY
         if done_at is None and ready and lowest <= fall_line:
             done_at = c.end
-    return done_at, None, False
+    return answer(done_at, None, False)
+
+
+def _listed(candles: CandleSet, listing: date, high: Decimal) -> Event:
+    """The listing day, with the first intraday candle that reached its high."""
+    for tf in (Timeframe.M15, Timeframe.H1):
+        for c in candles[tf]:
+            if c.complete and not c.built and c.start.date() == listing and c.high >= high:
+                return Event("listed", listing, tf, c.start, price=high)
+    return Event("listed", listing, price=high)
+
+
+def _story(
+    candles: CandleSet, listing: date, high: Decimal, per_chart: dict[Timeframe, list[Event]],
+    chosen: Timeframe | None, breakouts: list[Breakout],
+) -> list[Event]:
+    """How it came to the entry. The fall and the setup are told for one chart only."""
+    searched = {tf: _search_range(candles[tf], tf, listing) for tf in Timeframe}
+    with_candles = [tf for tf in Timeframe if searched[tf]]
+    chosen = breakouts[0].timeframe if breakouts else chosen
+    if chosen is None and with_candles:
+        # A finished chart is read no further, so it would tell an old story.
+        counting = [
+            tf for tf in with_candles if all(e.kind != "finished" for e in per_chart[tf])]
+        chosen = (counting or with_candles)[0]
+    told = [_listed(candles, listing, high)]
+    if not breakouts and with_candles:  # for "Lowest so far": of every candle at hand
+        lowest = min((c for tf in with_candles for c in searched[tf]), key=lambda c: c.low)
+        told.append(Event("lowest", lowest.start.date(), price=lowest.low, at=lowest.start))
+    for tf, events in per_chart.items():
+        for event in events:
+            if event.kind in ("fell", "ready", "low"):
+                if tf is chosen:
+                    told.append(event)
+            elif not breakouts:
+                told.append(event)
+            elif candle_end(event.start, tf) <= breakouts[0].end and (
+                event.kind != "breakout" or tf is chosen
+            ):
+                told.append(event)
+    return told
 
 
 def _candles_missing(
@@ -439,6 +531,19 @@ def find_match(
     return match, problems
 
 
+def story(
+    company: Company,
+    candles: CandleSet,
+    calendar: TradingCalendar,
+    now: datetime,
+    untraded: set[tuple[Timeframe, datetime]] = frozenset(),
+) -> tuple[Event, ...]:
+    """The events of `Match.story`, also for a company without a match."""
+    told: list[Event] = []
+    _judge(company, candles, calendar, now, untraded, told)
+    return tuple(told)
+
+
 def ended(
     company: Company,
     candles: CandleSet,
@@ -461,8 +566,12 @@ def _judge(
     calendar: TradingCalendar,
     now: datetime,
     untraded: set[tuple[Timeframe, datetime]],
+    told: list[Event] | None = None,
 ) -> tuple[Match | None, list[str], str, bool]:
-    """(match, problems, why it is finished or "", whether that can be relied on)."""
+    """(match, problems, why it is finished or "", whether that can be relied on).
+
+    The events of the entry are added to `told`.
+    """
     symbol = company.symbol
     listing = company.listing_date
 
@@ -513,15 +622,18 @@ def _judge(
         + [end for tf, start in untraded if (end := candle_end(start, tf)) <= now]
     )
     problems = _data_problems(symbol, listing, candles, data_through, calendar, now)
+    problems += _not_started(symbol, listing, candles)
     faults = _doubtful_high(symbol, listing, supplied, high)  # they can change what was found
 
     ranges: dict[Timeframe, list[Candle]] = {}
     setups: dict[Timeframe, datetime] = {}
     breakouts: list[Breakout] = []
     closed_early = 0
+    per_chart: dict[Timeframe, list[Event]] = {}
     for tf in Timeframe:
         ranges[tf] = _search_range(candles[tf], tf, listing)
-        done_at, breakout, finished = _read_chart(candles[tf], tf, high, listing, calendar)
+        done_at, breakout, finished = _read_chart(
+            candles[tf], tf, high, listing, calendar, per_chart.setdefault(tf, []))
         closed_early += finished
         if done_at is None:
             continue
@@ -545,6 +657,8 @@ def _judge(
     elif setups and now < session_close(last_breakout_day):
         setup_tf = min(setups, key=lambda tf: setups[tf])
     else:
+        if told is not None:
+            told += _story(candles, listing, high, per_chart, None, [])
         text = ""
         if (
             closed_early == len(Timeframe)  # so none of them is empty either
@@ -567,7 +681,7 @@ def _judge(
     state = State.SETUP_FORMED
     buy_low = buy_high = stop_loss = None
     entry_expected_at = entry_at = entry_price = None
-    raise_trigger = raised_stop = target_25 = target_50 = None
+    raise_triggers = raised_stop = target_25 = target_50 = None
     stop_hit_at = skip_reason = None
     fall_candles = ranges[setup_tf]
 
@@ -610,7 +724,8 @@ def _judge(
             state = State.SIGNAL if skip_reason is None else State.SKIPPED
 
         if state is State.SIGNAL:
-            raise_trigger = _round(_above(entry_price, RAISE_TRIGGER_PCT))
+            raise_triggers = tuple(
+                _round(_above(entry_price, plan.raise_at_pct)) for plan in EXIT_PLANS)
             raised_stop = _round(_above(entry_price, RAISED_STOP_PCT))
             target_25 = _round(_above(entry_price, FIRST_TARGET_PCT))
             target_50 = _round(_above(entry_price, SECOND_TARGET_PCT))
@@ -628,6 +743,15 @@ def _judge(
                 ),
                 default=None,
             )
+
+    events = _story(candles, listing, high, per_chart, setup_tf, breakouts)
+    if state is State.SKIPPED:
+        events.append(Event(
+            "skipped", entry_at.date(), price=entry_price, at=entry_at, text=skip_reason))
+    elif state is State.ENTRY_UNKNOWN:
+        events.append(Event("unknown", entry_expected_at.date(), at=entry_expected_at))
+    if told is not None:
+        told += events
 
     breakout_day = shown_until = None
     if breakouts:
@@ -669,7 +793,7 @@ def _judge(
         entry_expected_at=entry_expected_at,
         entry_at=entry_at,
         entry_price=entry_price,
-        raise_trigger=raise_trigger,
+        raise_triggers=raise_triggers,
         raised_stop=raised_stop,
         target_25=target_25,
         target_50=target_50,
@@ -681,5 +805,6 @@ def _judge(
         last_price=newest.close,
         last_price_at=newest.end,
         below_high_pct=_round((high - newest.close) / high * 100),
+        story=tuple(e for e in events if e.kind not in ("low", "lowest")),
     )
     return match, problems, "", True

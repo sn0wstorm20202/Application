@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import socket
+import threading
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
@@ -14,13 +18,13 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from scanner import ipos, report
-from scanner.backtest import Backtester
+from scanner import activity, ipo_breakout, ipos, report
+from scanner.backtest import COSTS_PCT, Backtester, simulate
 from scanner.feed import SYMBOL_PATTERN, FeedDown
 from scanner.indmoney import LIMITER, IndmoneyFeed
 from scanner.ipos import Ipo
 from scanner.paper import Paper
-from scanner.market import State
+from scanner.market import Event, State, Timeframe, TradingCalendar, build_candle_set
 from scanner.report import Inputs, Scan, money
 
 PAGE_DIR = Path(__file__).resolve().parent / "page"
@@ -198,6 +202,72 @@ def _ipo(ipo: Ipo, last: _Round, now: datetime, sample: bool) -> dict:
     }
 
 
+NOT_A_TRADE = "Not a paper trade. Counted as if it had been bought at the signal."
+
+
+def _since(plan, match, candles: dict, found) -> tuple[tuple[Event, ...], Decimal, date | None]:
+    """(what was touched, the highest high, the day if that is of a running price), with the
+    intraday candles after the last daily one. Provisional."""
+    buy = match.entry_price
+    highest = found.state.highest
+    if found.state.held < 0:
+        highest = max(highest, buy)
+    if found.day is not None:
+        return (), highest, None
+    last = max(
+        (c.start.date() for c in candles[Timeframe.D1] if c.complete), default=date.min)
+    later = sorted(
+        (c for tf in (Timeframe.M15, Timeframe.H1) for c in candles[tf]
+         if c.start >= match.entry_at and c.start.date() > last),
+        key=lambda c: c.start)
+    touched = []
+    stop, targets = found.state.stop, found.state.targets
+    hit = next((c.start for c in later if c.low <= stop), match.stop_hit_at)
+    if hit is not None:
+        touched.append(Event("touched", hit.date(), price=stop, text="stop"))
+    levels = [("target", buy * (100 + gain) / 100) for gain, _ in targets]
+    if not found.state.raised:
+        levels.append(("raise", buy * (100 + plan.raise_at_pct) / 100))
+    for text, level in levels:
+        reached = next((c.start for c in later if c.high >= level), None)
+        if reached is not None:
+            touched.append(Event("touched", reached.date(), price=level, text=text))
+    running = None
+    top = max(later, key=lambda c: c.high, default=None)
+    if top is not None and top.high > highest:
+        highest, running = top.high, top.start.date()
+    return tuple(touched), highest, running
+
+
+def _signal_details(
+    strategy, match, raw: dict, scan: Scan, calendar: TradingCalendar
+) -> activity.Details:
+    """A signal that is in no book, counted on the completed days that the scan has read."""
+    symbol = match.company.symbol
+    seen = build_candle_set(raw, scan.now, getattr(scan.feed, "untraded", {}).get(symbol, set()))
+    candles = {tf: [c for c in chart if c.complete] for tf, chart in seen.items()}
+    holds = []
+    for plan in strategy.EXIT_PLANS:
+        found = simulate(plan, match, candles)
+        ended = found.day is not None
+        parts, left, gains = activity.in_parts(found.state.sales, match.entry_price, ended)
+        touched, highest, running = _since(plan, match, seen, found)
+        holds.append(activity.Held(
+            plan, ((None, plan.raise_at_pct),),
+            activity.with_times(found.events, [raw.get(Timeframe.M15, [])], match.entry_at),
+            found.day, found.state.held, found.state.last_day, parts, left, gains,
+            f"{found.return_pct:+.2f}% after {COSTS_PCT}% costs" if ended else "",
+            touched, final=found.day != scan.now.date(),
+            highest=None if ended else highest, running=running))
+    breakout = match.breakouts[0]
+    return activity.Details(
+        symbol, match.company.name, match.story,
+        activity.Bought(
+            match.entry_at, match.entry_price, match.stop_loss, match.breakout_day,
+            breakout.timeframe, breakout.start, "", ""),
+        (), tuple(holds), (), (NOT_A_TRADE,), calendar)
+
+
 def _ordered(book_ipos: list[Ipo], today: date) -> list[Ipo]:
     """Open by closing date, upcoming by date then name, closed newest listing first."""
     groups: dict[str, list[Ipo]] = {"open": [], "upcoming": [], "closed": []}
@@ -226,7 +296,11 @@ class Monitor:
         clock: Callable[[], datetime],
         backtester: Backtester | None = None,
         paper: Paper | None = None,
+        times: activity.Times | None = None,
+        preview: str = "",
     ) -> None:
+        self._times = times
+        self._preview = preview
         self._backtester = backtester or Backtester(None, clock)
         self._paper = paper or Paper(None, clock)
         self._read_inputs = read_inputs
@@ -313,6 +387,75 @@ class Monitor:
         """"" if added, else the reason."""
         return self._paper.add(number, symbol)
 
+    def activity(self, number: int, view: str, symbol: str) -> dict | None:
+        """The details of one stock, from memory only. None for a stock that nobody knows."""
+        now = self._clock()
+        if view == "backtest":
+            details = self._backtester.details(number, symbol)
+        else:
+            details = self._paper.details(number, symbol) or self._scanned(number, symbol)
+        return None if details is None else activity.answer(details, self._times, now)
+
+    def _scanned(self, number: int, symbol: str) -> activity.Details | None:
+        """A stock that is no paper trade: from the last scan, else from the IPO list."""
+        strategy = report.STRATEGIES[number - 1]
+        last = self._last
+        inputs, scan = last.inputs, last.scan
+        if inputs is None:
+            return None
+        plans = getattr(strategy, "EXIT_PLANS", ())
+        ipo = next(
+            (i for i in inputs.book.ipos
+             if report.symbol_of(i) == symbol and not report.is_sme(i, inputs.typed)), None)
+        company = next((c for c in inputs.companies if c.symbol == symbol), None)
+        match = None if scan is None else next(
+            (m for m in scan.matches
+             if m.company.symbol == symbol and m.strategy == strategy.NAME), None)
+        if match is None and company is None and ipo is None:
+            return None
+
+        holidays = inputs.holidays
+        raw = None if scan is None else scan.read.get(symbol)
+        dates = set() if scan is None else {
+            c.start.date() for charts in scan.read.values() for chart in charts.values()
+            for c in chart}
+        calendar = TradingCalendar(holidays, dates)
+
+        def stock(name: str, story: tuple, lines: tuple) -> activity.Details:
+            holds = () if scan is None else activity.not_held(plans)
+            return activity.Details(symbol, name, story, None, lines, holds, (), (), calendar)
+
+        def view() -> tuple[str, ...]:
+            market_now = self._market_clock()
+            if ipo is not None:
+                return (report.strategy_view(strategy, ipo, inputs, scan, market_now)[0],)
+            return ("Not scanned",) if scan is None else ()
+
+        if match is not None:
+            if match.state is State.SIGNAL and plans and raw is not None:
+                return _signal_details(strategy, match, raw, scan, calendar)
+            return stock(
+                match.company.name, match.story,
+                activity.waiting(match, match.story, match.trading_day) or view())
+        name = company.name if company else ipo.name
+        ended = "" if scan is None else scan.ended.get((strategy.NAME, symbol), "")
+        story: tuple = ()
+        if (
+            raw is not None and company is not None and company.listing_date
+            and strategy is ipo_breakout and not strategy.is_excluded(company)
+        ):
+            untraded = getattr(scan.feed, "untraded", {}).get(symbol, set())
+            candles = build_candle_set(raw, scan.now, untraded)
+            story = strategy.story(company, candles, calendar, scan.now, untraded)
+        if ended:
+            return stock(name, story, (ended,))
+        lines: tuple = ()
+        if story:
+            lines = activity.waiting(
+                None, story, calendar.day_number(company.listing_date, scan.now.date()))
+            story = tuple(e for e in story if e.kind not in ("low", "lowest"))
+        return stock(name, story, lines or view())
+
     def _papers(self) -> list[dict]:
         """A fault in the paper trades must never hide the scan."""
         try:
@@ -346,6 +489,7 @@ class Monitor:
             problems = inputs.problems
 
         return {
+            "preview": self._preview,
             "source": self._source,
             "sample": sample,
             "time": _clock_text(now),
@@ -431,6 +575,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         path = self.path.partition("?")[0]
         download = None
+        asked = re.fullmatch(r"/api/activity/([0-9]{1,4})/(live|backtest|paper)/([^/]+)", path)
         try:
             found = re.fullmatch(r"/api/backtest/([0-9]{1,4})\.csv", path)
             if found:
@@ -440,6 +585,16 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 download, body = made[0], made[1].encode("utf-8")
                 kind = "text/csv; charset=utf-8"
+            elif asked:
+                number, symbol = int(asked[1]), urllib.parse.unquote(asked[3])
+                made = None
+                if 1 <= number <= len(report.STRATEGIES) and SYMBOL_PATTERN.fullmatch(symbol):
+                    made = self.server.monitor.activity(number, asked[2], symbol)
+                if made is None:
+                    self.send_error(404)
+                    return
+                body = json.dumps(made).encode()
+                kind = "application/json; charset=utf-8"
             elif path == "/api/state":
                 body = json.dumps(self.server.monitor.state()).encode()
                 kind = "application/json; charset=utf-8"
@@ -508,6 +663,62 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         self.end_headers()
         self.wfile.write(body)
+
+
+def in_use(port: int) -> str:
+    """"" if the port is free, "scanner" if this program answers there, else "other"."""
+    try:
+        with socket.socket() as probe:  # fast; a connect to a closed port takes seconds on Windows
+            probe.bind(("127.0.0.1", port))
+        return ""
+    except OSError:
+        pass
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", "/")
+        answer = connection.getresponse()
+        if answer.getheader("Server") == "scanner" and b"<title>IPO scanner</title>" in answer.read(
+            100_000
+        ):
+            return "scanner"
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        connection.close()
+    return "other"
+
+
+class Later:
+    """Stands for the Monitor while it is built: the port is taken before any file is touched."""
+
+    monitor: Monitor | None = None
+
+    def __getattr__(self, name: str):
+        if self.monitor is None:
+            raise AttributeError(f"still starting: {name}")
+        return getattr(self.monitor, name)
+
+
+@contextmanager
+def answering(server) -> Iterator[None]:
+    """Answer while the app starts, so that a second start sees that this one has the port."""
+    if not hasattr(server, "handle_request"):
+        yield
+        return
+    done = threading.Event()
+    server.timeout = 0.05
+
+    def answer() -> None:
+        while not done.is_set():
+            server.handle_request()
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
 
 
 class _Server(ThreadingHTTPServer):

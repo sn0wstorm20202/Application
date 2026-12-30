@@ -12,6 +12,7 @@ from scanner.feed import CsvFeed, FeedDown
 from scanner.indmoney import DAILY_FINAL, IndmoneyFeed
 from scanner.ipos import Ipo, IpoBook
 from scanner.market import (
+    CandleSet,
     Company,
     Match,
     State,
@@ -66,6 +67,8 @@ class Scan:
     warning: str  # holiday_warning
     # Why a company is finished, by strategy name and symbol.
     ended: dict[tuple[str, str], str] = field(default_factory=dict)
+    # By symbol: the raw candles that were read, for the details of a stock.
+    read: dict[str, CandleSet] = field(default_factory=dict)
 
 
 def excluded(company: Company) -> bool:
@@ -74,7 +77,7 @@ def excluded(company: Company) -> bool:
 
 def _not_finished(
     feed: Feed, companies: list[Company], holidays: set[date], now: datetime,
-    ended: dict[tuple[str, str], str],
+    ended: dict[tuple[str, str], str], read: dict[str, CandleSet],
 ) -> list[Company]:
     """Those that must be asked for. The others are judged on the kept candles alone."""
     kept = {company.symbol: feed.kept(company) for company in companies}
@@ -96,6 +99,7 @@ def _not_finished(
             texts = {}  # the scan itself will say what is wrong
         if texts and all(texts.values()):
             ended.update(texts)
+            read[company.symbol] = kept[company.symbol]
         else:
             wanted.append(company)
     return wanted
@@ -118,12 +122,15 @@ def _lacks_a_daily_candle(
 def scan(
     feed: Feed, companies: list[Company], holidays: set[date], now: datetime,
     ended: dict[tuple[str, str], str] | None = None,
+    read: dict[str, CandleSet] | None = None,
 ) -> tuple[list[Match], list[str]]:
-    """(matches, problem lines). Why a company is finished is put into `ended`."""
+    """(matches, problem lines). Why a company is finished is put into `ended`, the candles that
+    were read into `read`."""
     ended = {} if ended is None else ended
+    read = {} if read is None else read
     # A feed that keeps candles is told first which companies need requests at all.
     if hasattr(feed, "prepare"):
-        companies = _not_finished(feed, companies, holidays, now, ended)
+        companies = _not_finished(feed, companies, holidays, now, ended, read)
         feed.prepare(companies)
     matches: list[Match] = []
     problems: list[str] = []
@@ -140,6 +147,7 @@ def scan(
             raise
         except Exception as error:
             failed(company, error)
+    read.update((company.symbol, raw) for company, raw in loaded)
     calendar = TradingCalendar(
         holidays, {c.start.date() for _, raw in loaded for chart in raw.values() for c in chart}
     )
@@ -298,9 +306,12 @@ def match_lines(match: Match, sample: bool) -> list[str]:
     if match.stop_hit_at is not None:
         lines.append(f"  Stop loss already hit at {when(match.stop_hit_at)} IST")
     lines += [
-        f"  Raised stop: once price reaches {money(match.raise_trigger)} "
-        f"(+{ipo_breakout.RAISE_TRIGGER_PCT}%), move the stop to {money(match.raised_stop)} "
-        "from the next trading day.",
+        f"  {plan.name}, raised stop: once price reaches {money(trigger)} "
+        f"(+{plan.raise_at_pct}%), move the stop to {money(match.raised_stop)} "
+        "from the next trading day."
+        for plan, trigger in zip(ipo_breakout.EXIT_PLANS, match.raise_triggers)
+    ]
+    lines += [
         f"  Shorter hold: sell half at +{ipo_breakout.FIRST_TARGET_PCT}% ({first}), "
         f"the rest at +{ipo_breakout.SECOND_TARGET_PCT}% ({second}). "
         f"Sell what is left at the next open after a daily close "
