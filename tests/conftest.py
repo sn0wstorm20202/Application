@@ -33,5 +33,7 @@ def stay_local(monkeypatch, tmp_path_factory):
     history.write_text("symbol,name,listing_date,board,qib_subscription\n", "utf-8")
     monkeypatch.setattr(cli, "HISTORY_FILE", history)
     monkeypatch.delenv(indmoney.TOKEN_NAME, raising=False)
+    # No old test may start a cup and handle job on the real price pack.
+    monkeypatch.setenv("CUP_PACK", str(tmp_path_factory.getbasetemp() / "no-cup-pack"))
     missing = tmp_path_factory.getbasetemp() / "no-token" / ".env"
     monkeypatch.setattr(indmoney.read_token, "__defaults__", (missing,))

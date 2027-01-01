@@ -84,29 +84,34 @@ td.detail { padding: 4px 6px 8px 30px; white-space: normal; background: #0A0A0A;
 body.backtest .live-view, body:not(.backtest) #backtest-panel,
 body.setups .live-view, body.portfolio .live-view,
 body:not(.setups):not(.portfolio) #paper-panel { display: none; }
-#backtest-panel { flex: 1 1 0; min-height: 120px; }
+#backtest-panel, #cup-panel { flex: 1 1 0; min-height: 120px; }
 .run { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 2px 6px; }
-#run { padding: 0 8px; background: #F7941D; color: #000000; }
-#run:disabled { background: #2B2B2B; color: #9A8560; cursor: default; text-decoration: none; }
+.run[hidden] { display: none; }
+#run, #cup-run { padding: 0 8px; background: #F7941D; color: #000000; }
+#run:disabled, #cup-run:disabled { background: #2B2B2B; color: #9A8560; cursor: default; text-decoration: none; }
 #backtest .legend { display: block; }
-#backtest h3 { display: inline-block; margin-top: 8px; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
+#backtest h3, #cup h3 { display: inline-block; margin-top: 8px; padding: 0 12px; background: #6A6A6A; color: #F2F2F2; font-size: 12px; font-weight: normal; }
 #backtest table { width: auto; }
 #backtest th { white-space: pre-line; }
 #backtest > div > div, #backtest p { padding: 1px 6px; }
 
 #paper-panel { flex: 1 1 0; min-height: 120px; }
-#paper-panel .scroll { flex: 1 1 0; }
-#paper-holds button { padding: 0 8px; }
-#paper-holds button[aria-pressed="true"] { background: #F7941D; color: #000000; }
-#paper-panel table { width: auto; margin-bottom: 4px; }
+#paper-panel .scroll, #cup-panel .scroll { flex: 1 1 0; }
+#paper-holds button, .switch button { padding: 0 8px; }
+#paper-holds button[aria-pressed="true"], .switch button[aria-pressed="true"] { background: #F7941D; color: #000000; }
+.switch { display: flex; flex-wrap: wrap; gap: 0 8px; }
+#paper-panel table, #cup-panel table { width: auto; margin-bottom: 4px; }
 #paper-panel td.detail div { white-space: normal; }
+/* The many columns of the cup tables have long names. */
+#cup thead th { white-space: normal; min-width: 9ch; }
+#cup .more { padding: 0 8px; background: #2B2B2B; color: #F2F2F2; }
 /* Scrolled sideways, the symbol and the texts across the table stay in sight. */
-#paper-panel .pin { position: sticky; left: 0; z-index: 1; background: #000000; }
-#paper-panel thead th { z-index: 2; }
-#paper-panel thead th.pin { z-index: 3; background: #2B2B2B; }
-#paper-panel .stuck { position: sticky; left: 6px; width: fit-content; max-width: calc(100vw - 60px); }
-#paper-panel td.detail .stuck { left: 30px; max-width: calc(100vw - 80px); }
-#paper-panel td.verdict > div { min-width: 26ch; }
+#paper-panel .pin, #cup-panel .pin { position: sticky; left: 0; z-index: 1; background: #000000; }
+#paper-panel thead th, #cup-panel thead th { z-index: 2; }
+#paper-panel thead th.pin, #cup-panel thead th.pin { z-index: 3; background: #2B2B2B; }
+#paper-panel .stuck, #cup-panel .stuck { position: sticky; left: 6px; width: fit-content; max-width: calc(100vw - 60px); }
+#paper-panel td.detail .stuck, #cup-panel td.detail .stuck { left: 30px; max-width: calc(100vw - 80px); }
+#paper-panel td.verdict > div, #cup-panel td.verdict > div { min-width: 26ch; }
 #paper-panel td.verdict > div.check { max-width: 44ch; margin: 1px 0 3px; }
 
 /* Old data is grey, so it cannot be read as current. */
@@ -116,14 +121,17 @@ body.down section, body.down section *, body.down .legend,
 body.down .band, body.down .band .box, body.down .news { background: #1E1E1E; }
 body.down section h2, body.down section h3, .stale h2 { background: #2B2B2B; color: #C8C8C8 !important; }
 body.down .band button[aria-pressed="true"] { background: #4A4A4A; }
-body.down #run { background: #1E1E1E; }
-body.down #paper-holds button[aria-pressed="true"], body.down .act .holds button[aria-pressed="true"] { background: #4A4A4A; }
+body.down #run, body.down #cup-run { background: #1E1E1E; }
+body.down #paper-holds button[aria-pressed="true"], body.down .switch button[aria-pressed="true"], body.down .act .holds button[aria-pressed="true"] { background: #4A4A4A; }
+
+/* CUP AND HANDLE has its own panels; the IPO ones are hidden meanwhile. */
+body.cup .live-view, body:not(.cup) #cup-panel, body:not(.cup) #cup-news { display: none; }
 
 @media (max-width: 899px) {
   body { display: block; height: auto; overflow: visible; }
   #signals-panel, .news { max-height: none; }
   .scroll { overflow: visible; overflow-x: auto; }
-  #paper-panel .scroll { flex: none; }  /* else no height at all without that of the window */
+  #paper-panel .scroll, #cup-panel .scroll { flex: none; }  /* else no height at all without that of the window */
   .act td { white-space: normal; }
   .act .wrap { min-width: 8ch; }
 }

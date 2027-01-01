@@ -1,0 +1,3 @@
+# Byte copies of the cup and handle pack: git must not change their line endings.
+CUP-AND-HANDLE.md -text
+scanner/cup/cup_handle_rules.py -text

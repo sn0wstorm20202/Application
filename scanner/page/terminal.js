@@ -4,6 +4,13 @@ var POLL_AFTER_MS = 5000;
 var LIMIT_MS = 4000;
 var STALE_MS = 15000;
 var HOLD_KEY = "scanner.hold";  // the only thing the browser remembers
+var CUP_NAME = "CUP AND HANDLE";
+var VERSIONS = [["RAW", "RAW PLAN, NO STOP"], ["FINAL", "FINAL RULES"]];
+var CHARTS = [["QUARTER", "15 MIN"], ["HOUR", "1 HOUR"], ["DAILY", "DAILY"]];
+var CUP_TITLES = {"live": "LIVE", "backtest": "BACKTEST", "setups": "TRADE SETUPS - PAPER TRADES",
+  "portfolio": "PORTFOLIO - PAPER TRADES"};
+var SHOWN_ROWS = 200;
+var CUP_UNREACHED = "The cup and handle data cannot be had at the moment.";
 var NEW_VERSION = "These views need the new version of the scanner. Stop it with Ctrl+C "
   + "and start it again.";
 
@@ -20,7 +27,20 @@ var chosen = {number: 1, view: "live"};
 var isDown = false;
 var starting = false;  // a POST is under way
 var runMessage = "";   // why the last RUN did not start
-var holdName = remembered();  // SHORTER or LONGER HOLD, for both paper views
+var kept = (remembered() || "").split("|");  // hold|version|chart
+var holdName = kept[0] || null;  // SHORTER or LONGER HOLD, for both paper views
+var cupVersion = known(VERSIONS, kept[1], "FINAL");
+var cupChart = known(CHARTS, kept[2], "DAILY");
+var cupState = null;   // the last answer of /api/cup/state
+var cupViews = {};     // view files by version, chart and view, each with its stamp
+var cupMarks = {};     // live prices by version and chart
+var cupDetails = {};   // the details of opened rows, by version, chart, kind and key
+var cupAsking = {};    // requests whose answer is awaited
+var cupFailed = {};    // requests whose last answer failed
+var cupAll = {};       // long tables that show every row
+var cupShownKey = "";  // the switches of the table shown, to start a new one at its top
+var cupStarting = false;
+var cupRunMessage = "";
 var openRows = {};     // paper rows that are open, by strategy and symbol
 var adding = false;    // the answer to ADD is awaited
 var addMessage = "";   // why the last ADD was refused
@@ -92,6 +112,7 @@ function replaceKeepingScroll(box, node) {
 }
 
 function showSignals() {
+  if (isCup()) return;
   var status = state.scan.status;
   var signals = state.signals.filter(function (signal) { return signal.strategy === chosen.number; });
   var opened = signals.filter(function (signal) { return openRows[signalKey(signal.symbol)]; });
@@ -219,6 +240,7 @@ function openIpo() {
 }
 
 function showIpos() {
+  if (isCup()) return;
   var opened = openIpo();
   redrawPaper("ipos", [state.ipos, state.strategies, openSlug, chosen.number,
     opened ? detailState("live", opened.symbol) : null], iposTable);
@@ -324,6 +346,7 @@ function resultView(result) {
 }
 
 function showBacktest() {
+  if (isCup()) return;
   var test = state && state.backtests && state.backtests[chosen.number - 1];
   byId("run").disabled = !test || !test.can_run || starting || isDown;
   if (!test) return;
@@ -346,13 +369,24 @@ function remembered() {
   }
 }
 
-function chooseHold(name) {
-  holdName = name;
+function known(pairs, value, first) {
+  return pairs.some(function (pair) { return pair[0] === value; }) ? value : first;
+}
+
+// The hold alone while version and chart are at their first values, as it always was.
+function remember() {
+  var first = cupVersion === "FINAL" && cupChart === "DAILY";
+  var name = first ? holdName || "" : [holdName || "", cupVersion, cupChart].join("|");
   try {
     localStorage.setItem(HOLD_KEY, name);
   } catch (error) {
     // not remembered then
   }
+}
+
+function chooseHold(name) {
+  holdName = name;
+  remember();
   redraw();
 }
 
@@ -362,6 +396,7 @@ function redraw() {
   showIpos();
   showBacktest();
   showPaper();
+  showCup();
 }
 
 // The details of one stock: ENTRY, EXIT and ACTIVITY.
@@ -412,6 +447,7 @@ function ask(view, symbol) {
 
 // After each good answer of /api/state: ask again for what is open in the shown view.
 function askOpen() {
+  if (isCup()) return;  // askCup does it
   if (chosen.view === "live") {
     state.signals.forEach(function (signal) {
       if (signal.strategy === chosen.number && openRows[signalKey(signal.symbol)]) {
@@ -762,7 +798,7 @@ function shownHold(paper) {
 }
 
 function showPaper() {
-  if (!state) return;
+  if (!state || isCup()) return;
   var view = chosen.view === "portfolio" ? "portfolio" : "setups";
   var paper = state.papers && state.papers[chosen.number - 1];
   var holds = paper ? paper.holds : [];
@@ -805,8 +841,9 @@ function showPaper() {
 }
 
 function markChosen() {
+  document.body.classList.toggle("cup", isCup());
   ["backtest", "setups", "portfolio"].forEach(function (view) {
-    document.body.classList.toggle(view, chosen.view === view);
+    document.body.classList.toggle(view, !isCup() && chosen.view === view);
   });
   choices.forEach(function (choice) {
     var pressed = choice.number === chosen.number && choice.view === chosen.view;
@@ -818,16 +855,25 @@ function choose(number, view) {
   chosen = {number: number, view: view};
   runMessage = "";
   addMessage = "";
+  cupRunMessage = "";
   markChosen();
   if (!state) return;
   redraw();
   askOpen();
+  askCup();
 }
 
 function showStrategies() {
-  if (!changed("strategies", state.strategies)) return;
+  // "if": an older backend sends no cup
+  var all = state.strategies.concat(state.cup ? [{number: state.cup, name: CUP_NAME}] : []);
+  var gone = !all.some(function (s) { return s.number === chosen.number; });
+  if (gone) chosen = {number: 1, view: chosen.view};
+  if (!changed("strategies", all)) {
+    if (gone) markChosen();
+    return;
+  }
   choices = [];
-  fill(byId("strategies"), state.strategies.map(function (s) {
+  fill(byId("strategies"), all.map(function (s) {
     var box = el("span", null, "choice");
     box.appendChild(el("span", s.number + ") " + s.name));
     [["live", "LIVE"], ["backtest", "BACKTEST"], ["setups", "TRADE SETUPS"],
@@ -917,6 +963,7 @@ function showAll(down) {
   showTitles(down);
   showBacktest();  // after the alarms, so that nothing wrong in it can hide one
   showPaper();  // last, for the same reason
+  showCup();
 }
 
 function good(answer) {
@@ -931,11 +978,387 @@ function good(answer) {
   showProblems();
   showAll(false);
   askOpen();
+  askCup();
 }
 
 function down() {
   if (!downSince) downSince = lastTime || new Date().toLocaleTimeString("en-GB");
   showAll(true);
+}
+
+// CUP AND HANDLE. Everything it shows comes from /api/cup/, asked only while it is chosen.
+
+function isCup() {
+  return Boolean(state && state.cup && chosen.number === state.cup);
+}
+
+function cupBook() {
+  return cupVersion + "-" + cupChart;
+}
+
+function cupViewKey() {
+  return cupVersion + "/" + cupChart + "/" + chosen.view;
+}
+
+// One GET, never twice at once. `answered` gets the JSON, null for 404.
+function cupGet(address, answered) {
+  if (cupAsking[address]) return;
+  cupAsking[address] = true;
+  var control = new AbortController();
+  var limit = setTimeout(function () { control.abort(); }, LIMIT_MS);
+  fetch(address, {cache: "no-store", signal: control.signal})
+    .then(function (response) {
+      if (response.status === 404) return null;
+      if (response.status !== 200) throw new Error("status " + response.status);
+      return response.json();
+    })
+    .then(function (data) { return {data: data}; })
+    .catch(function () { return {failed: true}; })
+    .then(function (answer) {
+      clearTimeout(limit);
+      cupAsking[address] = false;
+      cupFailed[address] = Boolean(answer.failed);
+      answered(answer);
+      showCup();
+    });
+}
+
+function askCup() {
+  if (!isCup()) return;
+  cupGet("/api/cup/state", function (answer) {
+    if (answer.failed) return;
+    if (!answer.data || !answer.data.charts) {
+      cupFailed["/api/cup/state"] = true;
+      return;
+    }
+    cupState = answer.data;
+    askCupView();
+  });
+}
+
+// The stamp of a view file, "" if there is none.
+function cupStamp() {
+  var chart = cupState && cupState.charts[cupBook()];
+  return (chart && chart[chosen.view]) || "";
+}
+
+// The view if its stamp changed, the live prices, and the details of what is open. Each answer
+// is kept under the switches it was asked for, so a late one never shows under others.
+function askCupView() {
+  if (!isCup() || !cupState) return;
+  var key = cupViewKey();
+  var stamp = cupStamp();
+  var old = cupViews[key];
+  if (!stamp) {
+    delete cupViews[key];
+  } else if (!old || old.stamp !== stamp) {
+    cupGet("/api/cup/view/" + key, function (answer) {
+      if (answer.data && answer.data.tables) cupViews[key] = {stamp: stamp, data: answer.data};
+      else if (answer.data === null) delete cupViews[key];
+    });
+  }
+  if (chosen.view !== "backtest") {
+    var book = cupVersion + "/" + cupChart;
+    cupGet("/api/cup/now/" + book, function (answer) {
+      if (answer.data && answer.data.rows) cupMarks[book] = answer.data;
+    });
+  }
+  openCupKeys().forEach(function (rowKey) {
+    var known = cupDetails[cupDetailKey(rowKey)];
+    if (!known || known.failed || known.of !== stamp) askCupDetails(rowKey);
+  });
+}
+
+function cupOpenKey(key) {
+  return "cup " + cupViewKey() + " " + key;
+}
+
+function openCupKeys() {
+  var start = cupOpenKey("");
+  return Object.keys(openRows).filter(function (key) {
+    return openRows[key] && key.indexOf(start) === 0;
+  }).map(function (key) { return key.slice(start.length); });
+}
+
+function cupDetailKind() {
+  return chosen.view === "backtest" ? "backtest" : "paper";
+}
+
+function cupDetailKey(key) {
+  return cupVersion + "/" + cupChart + "/" + cupDetailKind() + "/" + key;
+}
+
+function askCupDetails(key) {
+  var kept = cupDetailKey(key);
+  var of = cupStamp();
+  var old = cupDetails[kept] && cupDetails[kept].data;
+  var address = "/api/cup/details/" + cupVersion + "/" + cupChart + "/" + cupDetailKind() + "/"
+    + encodeURIComponent(key);
+  cupGet(address, function (answer) {
+    if (answer.failed) cupDetails[kept] = {data: old || null, failed: true, of: of};
+    else if (!answer.data || !answer.data.entry) cupDetails[kept] = {missing: true, of: of};
+    else cupDetails[kept] = {data: answer.data, of: of};
+  });
+}
+
+function cupSwitch(id, pairs, chosenName, label, pick) {
+  var names = pairs.map(function (pair) { return label(pair); });
+  if (!changed(id, [names, chosenName])) return;
+  var focused = document.activeElement && document.activeElement.getAttribute("data-key");
+  fill(byId(id), pairs.map(function (pair, i) {
+    var button = el("button", names[i]);
+    button.type = "button";
+    button.setAttribute("data-key", id + " " + pair[0]);
+    button.setAttribute("aria-pressed", String(pair[0] === chosenName));
+    button.addEventListener("click", function () { pick(pair[0]); });
+    return button;
+  }));
+  Array.prototype.forEach.call(byId(id).querySelectorAll("button"), function (button) {
+    if (button.getAttribute("data-key") === focused) button.focus({preventScroll: true});
+  });
+}
+
+function pickCup(version, chart) {
+  cupVersion = version;
+  cupChart = chart;
+  cupRunMessage = "";
+  remember();
+  redraw();
+  askCup();
+}
+
+function chartLabel(pair) {
+  var chart = cupState && cupState.charts[cupVersion + "-" + pair[0]];
+  var count = chart ? chart.count : null;
+  return count === null || count === undefined ? pair[1] : pair[1] + " (" + count + ")";
+}
+
+function cupRules() {
+  if (cupVersion === "RAW") {
+    return "Two green closes above the line. Buy at the retest. Sell at line + cup depth. No stop.";
+  }
+  var stop = {"DAILY": "10", "HOUR": "6", "QUARTER": "3"}[cupChart];
+  return "First green close above the line. Buy at the next open. Stop " + stop
+    + "%. Sell after a close below the " + (cupChart === "DAILY" ? "100-day" : "100-candle")
+    + " average.";
+}
+
+function cupMessage(marks) {
+  var lines = cupState ? [cupState.message, cupState.working] : [];
+  if (chosen.view !== "backtest") {
+    if (marks && marks.on) lines.push("Live prices of " + marks.time + ", provisional.");
+    else if (marks && marks.message) lines.push("No live prices: " + marks.message);
+  }
+  var view = "/api/cup/view/" + cupViewKey();
+  if (cupFailed["/api/cup/state"] || cupFailed[view]) lines.push(CUP_UNREACHED);
+  return lines.filter(Boolean).join(" ");
+}
+
+function showCup() {
+  if (!isCup()) return;
+  var view = chosen.view;
+  var key = cupViewKey();
+  var shownView = cupViews[key];
+  var data = shownView ? shownView.data : null;
+  var marks = view === "backtest" ? null : cupMarks[cupVersion + "/" + cupChart] || null;
+
+  document.querySelector("#cup-panel h2").textContent = CUP_TITLES[view] + (isDown ? " OLD" : "");
+  cupSwitch("cup-versions", VERSIONS, cupVersion, function (pair) { return pair[1]; },
+    function (name) { pickCup(name, cupChart); });
+  cupSwitch("cup-charts", CHARTS, cupChart, chartLabel,
+    function (name) { pickCup(cupVersion, name); });
+  byId("cup-rules").textContent = cupRules();
+  byId("cup-head").textContent = data ? data.head : "";
+  byId("cup-head").className = "run " + (data ? data.tone : "");
+  byId("cup-message").textContent = cupMessage(marks);
+  var labels = data ? data.labels : [];
+  if (changed("cup-labels", labels)) {
+    fill(byId("cup-labels"), labels.map(function (line) { return el("li", line); }));
+  }
+
+  var test = cupState && cupState.backtest;
+  byId("cup-test").hidden = view !== "backtest";
+  byId("cup-run").disabled = !test || !test.can_run || cupStarting || isDown;
+  byId("cup-run-text").textContent = cupRunMessage || (test ? test.text : "");
+  byId("cup-download").href = "/api/cup/backtest/" + cupVersion + "/" + cupChart + ".csv";
+  byId("cup-download").hidden = !(view === "backtest" && data);
+
+  var problems = cupState ? cupState.problems : [];
+  byId("cup-problems-title").textContent = "DATA PROBLEMS"
+    + (cupState ? " (" + problems.length + ")" : "") + (isDown ? " OLD" : "");
+  if (changed("cup-problems", problems)) {
+    var list = el("ol");
+    problems.forEach(function (line) { list.appendChild(el("li", line)); });
+    replaceKeepingScroll(byId("cup-problems"), problems.length ? list : el("p", "None."));
+  }
+
+  var open = openCupKeys();
+  var all = Object.keys(cupAll).filter(function (name) { return name.indexOf(key + " ") === 0; });
+  var on = marks && marks.on ? marks.rows : null;
+  redrawPaper("cup", [key, shownView ? shownView.stamp : null, Boolean(cupState), on, open, all,
+    open.map(function (rowKey) { return cupDetails[cupDetailKey(rowKey)] || null; })],
+    function () { return cupTables(data, on); });
+  if (cupShownKey !== key) {  // other switches: from the top
+    cupShownKey = key;
+    byId("cup").scrollTop = 0;
+    byId("cup").scrollLeft = 0;
+  }
+}
+
+// Every table of the four views is drawn here, from the format of the view files.
+function cupTables(data, marks) {
+  var box = el("div");
+  if (!data) {
+    var nothing = cupState && !cupStamp();
+    box.appendChild(el("div", nothing ? "Nothing to show yet." : "Loading.", "stuck dim"));
+    return box;
+  }
+  data.tables.forEach(function (part, i) {
+    box.appendChild(el("h3", part.title, "stuck"));
+    if (part.note) box.appendChild(el("div", part.note, "stuck dim"));
+    box.appendChild(cupTable(part, cupViewKey() + " " + i, marks));
+  });
+  return box;
+}
+
+function cupTable(part, name, marks) {
+  var columns = part.columns.slice();
+  var symbolAt = columns.map(function (column) { return column[1]; }).indexOf("symbol");
+  var live = Boolean(part.live && marks && symbolAt >= 0);
+  if (live) columns.splice(symbolAt + 1, 0, ["PRICE NOW", "num"], ["NOW", "now"]);
+  var numeric = [];
+  columns.forEach(function (column, i) {
+    if (column[1] === "num" || column[1] === "gain") numeric.push(i);
+  });
+  var made = table(columns.map(function (column) { return column[0]; }), numeric);
+  if (symbolAt >= 0) made.children[0].children[0].children[symbolAt].className = "pin";
+  var body = made.tBodies[0];
+  var rows = cupAll[name] ? part.rows : part.rows.slice(0, SHOWN_ROWS);
+  rows.forEach(function (row) {
+    var line = body.insertRow();
+    var cells = row.cells.slice();
+    if (live) {
+      var mark = marks[row.key];
+      cells.splice(symbolAt + 1, 0, mark ? mark.price : null, mark || null);
+    }
+    var key = cupOpenKey(row.key);
+    cells.forEach(function (value, i) {
+      var kind = columns[i][1];
+      if (kind === "symbol") line.appendChild(cupSymbol(value, row.key));
+      else if (kind === "status") line.appendChild(el("td", orNa(value), "verdict wrap " + row.tone));
+      else if (kind === "now") line.appendChild(nowCell(value));
+      else if (kind === "gain") line.appendChild(cell(value, signed(value)));
+      else line.appendChild(cell(value, kind));
+    });
+    if (row.key && openRows[key]) {
+      wideRow(body, columns.length, null, "detail").appendChild(cupDetail(row.key));
+    }
+  });
+  if (!part.rows.length) wideRow(body, columns.length, "None.", "empty");
+  if (rows.length < part.rows.length) {
+    var more = el("button", "SHOW ALL (" + part.rows.length.toLocaleString("en-US") + ")", "more stuck");
+    more.type = "button";
+    more.setAttribute("data-key", "all " + name);
+    more.addEventListener("click", function () {
+      cupAll[name] = true;
+      redraw();
+    });
+    wideRow(body, columns.length, null, "").appendChild(more);
+  }
+  return made;
+}
+
+function nowCell(mark) {
+  if (!mark) return cell(null, "wrap");
+  var made = el("td", null, "wrap");
+  made.appendChild(el("div", mark.away));
+  if (mark.text) made.appendChild(el("div", mark.text, mark.tone));
+  return made;
+}
+
+function cupSymbol(symbol, rowKey) {
+  var made = el("td", null, "white pin");
+  if (!rowKey) {
+    made.textContent = symbol;
+    return made;
+  }
+  var key = cupOpenKey(rowKey);
+  var button = el("button", symbol);
+  button.type = "button";
+  button.setAttribute("data-key", key);
+  button.setAttribute("aria-expanded", String(openRows[key] === true));
+  button.addEventListener("click", function () {
+    openRows[key] = !openRows[key];
+    redraw();
+    if (openRows[key]) askCupDetails(rowKey);
+  });
+  made.appendChild(button);
+  return made;
+}
+
+// RULE, a figure or price, and its state. `rules`: [rule, text, state].
+function ruleTable(heading, rules, tones) {
+  var made = table(["RULE", heading, "STATE"], []);
+  rules.forEach(function (rule) {
+    var row = made.tBodies[0].insertRow();
+    row.appendChild(el("td", rule[0], "wrap white"));
+    row.appendChild(el("td", orNa(rule[1]), "wrap"));
+    row.appendChild(el("td", rule[2], tones[rule[2]] || ""));
+  });
+  return made;
+}
+
+function cupDetail(rowKey) {
+  var box = el("div", null, "act stuck");
+  var answer = cupDetails[cupDetailKey(rowKey)];
+  if (!answer) {
+    box.appendChild(el("div", "Loading.", "dim"));
+    return box;
+  }
+  if (answer.missing) {
+    box.appendChild(el("div", "No details for this stock.", "dim"));
+    return box;
+  }
+  if (answer.failed) {
+    box.appendChild(el("div", "The details cannot be had at the moment.", "warn"));
+  }
+  var data = answer.data;
+  if (!data) return box;
+  box.appendChild(el("div", data.symbol + ", " + data.name, "white"));
+  (data.notes || []).forEach(function (line) { box.appendChild(el("div", line, "warn")); });
+  box.appendChild(el("h4", "ENTRY"));
+  box.appendChild(ruleTable("REAL FIGURE", data.entry,
+    {"PASSED": "signal", "FAILED": "warn", "WAITING": "wait"}));
+  box.appendChild(el("h4", "EXIT"));
+  box.appendChild(data.exit.length ? ruleTable("PRICE", data.exit, STATE_TONES)
+    : el("div", "Nothing was bought, so there is nothing to sell.", "dim"));
+  box.appendChild(el("h4", "ACTIVITY"));
+  if (!data.activity.length) {
+    box.appendChild(el("div", "Nothing has happened yet.", "dim"));
+    return box;
+  }
+  var made = table(["WHEN", "WHAT HAPPENED", "PRICE", "DETAILS", "MARK"], [2]);
+  data.activity.forEach(function (event) {
+    var row = made.tBodies[0].insertRow();
+    row.appendChild(el("td", event.when, "white"));
+    row.appendChild(el("td", event.what, "wrap"));
+    row.appendChild(el("td", orNa(event.price), "num"));
+    row.appendChild(el("td", event.text, "wrap"));
+    row.appendChild(el("td", event.mark, ""));
+  });
+  box.appendChild(made);
+  return box;
+}
+
+function runCup() {
+  cupStarting = true;
+  cupRunMessage = "";
+  showCup();
+  post("/api/cup/backtest", "run", 202, function (message) {
+    cupStarting = false;
+    cupRunMessage = message;
+    showCup();
+  });
 }
 
 function poll() {
@@ -967,4 +1390,5 @@ document.addEventListener("visibilitychange", function () {
 });
 
 byId("run").addEventListener("click", run);
+byId("cup-run").addEventListener("click", runCup);
 poll();

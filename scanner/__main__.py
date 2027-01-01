@@ -12,6 +12,7 @@ from pathlib import Path
 from scanner import ipo_breakout, ipos, web
 from scanner.activity import Times
 from scanner.backtest import Backtester
+from scanner.cup.app import Cup
 from scanner.feed import (
     HISTORY_FILE,
     SAMPLE_DIR,
@@ -179,6 +180,15 @@ def _taken(port: int, by: str) -> int:
     return 1
 
 
+def _cup(args: argparse.Namespace, clock) -> Cup | None:
+    """The cup and handle strategy. A fault in it must not stop the app."""
+    try:
+        return Cup(Path(args.data_dir), clock, load_holidays(HOLIDAYS_FILE)[0])
+    except Exception as error:
+        _print(f"The cup and handle strategy could not be started ({type(error).__name__}).")
+        return None
+
+
 def run_web(args: argparse.Namespace) -> int:
     """Serve the page on this computer only, scanning in the background."""
     # Before anything is read: a second start must not change or back up anything.
@@ -204,6 +214,7 @@ def run_web(args: argparse.Namespace) -> int:
 
     # The port is taken first: a second start at the same moment must change nothing.
     later = web.Later()
+    cup = None
     try:
         server = web.make_server(args.web, later)
     except OSError:  # two starts at the same moment
@@ -214,6 +225,8 @@ def run_web(args: argparse.Namespace) -> int:
             paper = None if not args.live else Paper(
                 Path(args.data_dir), real_clock, backtester, HISTORY_FILE)
             times = Times(Path(args.data_dir), real_clock) if args.live else None
+            if args.live:
+                cup = _cup(args, real_clock)
             monitor = web.Monitor(
                 lambda: read_inputs(args, scan_time(args)),
                 scan_now,
@@ -225,6 +238,7 @@ def run_web(args: argparse.Namespace) -> int:
                 backtester,
                 paper,
                 times,
+                cup=cup,
             )
             later.monitor = monitor
         threading.Thread(target=monitor.run_forever, daemon=True).start()
@@ -233,6 +247,9 @@ def run_web(args: argparse.Namespace) -> int:
             threading.Thread(target=paper.quotes_forever, daemon=True).start()
         if times:
             threading.Thread(target=times.run_forever, daemon=True).start()
+        if cup:
+            for work in (cup.work_forever, cup.fetch_forever, cup.quotes_forever):
+                threading.Thread(target=work, daemon=True).start()
         _print(f"IPO scanner page: http://127.0.0.1:{args.web}/")
         _print("Press Ctrl+C to stop.")
         sys.stdout.flush()
@@ -240,6 +257,8 @@ def run_web(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         _print("Stopped.")
     finally:
+        if cup:
+            cup.close()
         server.server_close()
     return 0
 

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from scanner import activity, ipo_breakout, ipos, report
 from scanner.backtest import COSTS_PCT, Backtester, simulate
+from scanner.cup.app import Cup
 from scanner.feed import SYMBOL_PATTERN, FeedDown
 from scanner.indmoney import LIMITER, IndmoneyFeed
 from scanner.ipos import Ipo
@@ -52,6 +53,13 @@ QUIET_PAUSE = 900  # seconds between scans outside these hours
 IPO_DATA_OLD = timedelta(minutes=45)
 RUPEES_PER_CRORE = Decimal(10_000_000)
 ANCHOR_URL = "https://nsearchives.nseindia.com/content/ipo/ANCHOR_{}.zip"
+# The addresses of the cup and handle strategy: only these words can become part of a path.
+CUP_BOOK = r"(FINAL|RAW)/(DAILY|HOUR|QUARTER)"
+CUP_VIEW = re.compile(rf"/api/cup/view/{CUP_BOOK}/(live|setups|portfolio|backtest)")
+CUP_NOW = re.compile(rf"/api/cup/now/{CUP_BOOK}")
+CUP_DETAILS = re.compile(rf"/api/cup/details/{CUP_BOOK}/(paper|backtest)/([^/]+)")
+CUP_CSV = re.compile(rf"/api/cup/backtest/{CUP_BOOK}\.csv")
+JSON_KIND = "application/json; charset=utf-8"
 
 
 @dataclass(frozen=True)
@@ -299,7 +307,9 @@ class Monitor:
         paper: Paper | None = None,
         times: activity.Times | None = None,
         preview: str = "",
+        cup: Cup | None = None,
     ) -> None:
+        self.cup = cup
         self._times = times
         self._preview = preview
         self._backtester = backtester or Backtester(None, clock)
@@ -490,6 +500,7 @@ class Monitor:
             problems = inputs.problems
 
         return {
+            "cup": len(report.STRATEGIES) + 1 if self.cup else None,
             "preview": self._preview,
             "source": self._source,
             "sample": sample,
@@ -575,6 +586,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         path = self.path.partition("?")[0]
+        if path.startswith("/api/cup/"):
+            self._get_cup(path)
+            return
         download = None
         asked = re.fullmatch(r"/api/activity/([0-9]{1,4})/(live|backtest|paper)/([^/]+)", path)
         try:
@@ -610,6 +624,53 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send(200, kind, body, download)
 
+    def _get_cup(self, path: str) -> None:
+        """The cup and handle addresses. A view file is sent as it is, never read into memory."""
+        download, kind = None, JSON_KIND
+        try:
+            cup = self.server.monitor.cup
+            body = None
+            if cup is None:
+                pass
+            elif path == "/api/cup/state":
+                body = json.dumps(cup.state()).encode()
+            elif found := CUP_VIEW.fullmatch(path):
+                body = cup.view(*found.groups())
+            elif found := CUP_NOW.fullmatch(path):
+                body = json.dumps(cup.now(*found.groups())).encode()
+            elif found := CUP_DETAILS.fullmatch(path):
+                version, chart, of, key = found.groups()
+                made = cup.details(version, chart, of, urllib.parse.unquote(key))
+                body = None if made is None else json.dumps(made).encode()
+            elif found := CUP_CSV.fullmatch(path):
+                made = cup.csv(*found.groups())
+                if made is not None:
+                    download, body = made
+                    kind = "text/csv; charset=utf-8"
+        except Exception:
+            self.send_error(500)
+            return
+        if body is None:
+            self.send_error(404)
+            return
+        self._send(200, kind, body, download)
+
+    def _post_cup(self) -> None:
+        """Asks for a run of the cup and handle backtest."""
+        cup = self.server.monitor.cup
+        if cup is None:
+            self.send_error(404)
+            return
+        if not self._own_page("run"):
+            return
+        try:
+            reason = cup.start_backtest()
+        except Exception:
+            self.send_error(500)
+            return
+        body = json.dumps({"message": reason}).encode()
+        self._send(409 if reason else 202, JSON_KIND, body)
+
     def _own_page(self, word: str) -> bool:
         """True for a POST of this program's own page without a body, else the error is sent.
 
@@ -630,6 +691,9 @@ class _Handler(BaseHTTPRequestHandler):
         """Only starts a backtest or adds a late paper trade, for this program's own page."""
         if not self._host_ok():
             self.send_error(403)
+            return
+        if self.path == "/api/cup/backtest":
+            self._post_cup()
             return
         found = re.fullmatch(r"/api/backtest/([0-9]{1,4})", self.path)
         adding = re.fullmatch(r"/api/paper/([0-9]{1,4})/add/([^/?]+)", self.path)

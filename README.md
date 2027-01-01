@@ -4,6 +4,7 @@ Reads market data from INDmoney or from CSV files and prints only the companies 
 strategy, each labelled by state. It places no orders and is not investment advice.
 
 The complete rules of the strategy, enough to build it from, are in [IPO.md](IPO.md).
+The page also has a second strategy, [CUP AND HANDLE](#cup-and-handle), on paper only.
 
 | State | Meaning |
 |---|---|
@@ -61,8 +62,8 @@ The raised stop works from the next trading day.
 
 ## Setup
 
-Windows, Python 3.12. The scanner itself uses only the standard library; `requirements.txt`
-is for running the tests.
+Windows, Python 3.12. The IPO strategy uses only the standard library. CUP AND HANDLE also needs
+`numpy`, which `requirements.txt` installs together with what the tests need.
 
 ```
 py -3.12 -m venv .venv
@@ -282,6 +283,97 @@ Each paper trade keeps which raised-stop rule it uses. On the first start with a
 An older version of the app refuses the new file and changes nothing. To go back, put the backup folder
 back in place of `data/paper`.
 
+## CUP AND HANDLE
+
+A second strategy on the page, on NSE's main board. **Paper trades only: nothing is bought or sold
+for real, and the app has no order call.** The exact rules, the data and the results it must give
+are in [CUP-AND-HANDLE.md](CUP-AND-HANDLE.md). It is on the page only with `--live --web`.
+
+A switch chooses one of two versions, which are counted apart:
+
+- **RAW PLAN, NO STOP:** two green closes above the line, buy at the retest, sell at line + cup depth.
+  There is no stop, so single trades can lose almost everything.
+- **FINAL RULES:** the first green close above the line, buy at the next open, stop 10% (1 HOUR 6%,
+  15 MIN 3%), sell after a close below the 100-day (100-candle) average. Only in a rising market and
+  for strong stocks.
+
+A second switch chooses the chart: **15 MIN**, **1 HOUR** or **DAILY**. Each version on each chart has
+its own LIVE lists, TRADE SETUPS, PORTFOLIO (an account of Rs 8,00,000 with at most 8 stocks) and
+BACKTEST. A paper trade is Rs 1,00,000 in whole shares, with 0.4% costs. The browser remembers both
+switches.
+
+### First start
+
+The app reads the price history once from the folder
+`D:\Backktests\Cup and Handle Strategy\7 App prompt\cup-and-handle-app-pack`, or from the folder named
+in `CUP_PACK`. It then works out the trades since 1 January 2026, which takes a few minutes. Without
+that folder the page says `NOT SET UP`.
+
+### Evening job
+
+The app starts it by itself: from 18:00 to 23:30 every 15 minutes until the day is in, and at every
+start if days are missing. It takes four files of NSE for each day (prices, index values, the list of
+splits and bonuses, and the list of new symbols), one request a second and without a token. Days are
+added in order, and only when all four are in. Until then the page says, for example,
+`EVENING UPDATE WAITING: NSE's price file of 04 Jan 2027`, and the old lists stay with their date.
+
+It is a process of its own, so it never slows the IPO scan. By hand:
+
+```
+.venv\Scripts\python.exe -m scanner.cup [evening|morning|update|backtest] [--data-dir data]
+```
+
+Without a word it runs the evening job. `morning` reads today's splits, `update` works out the short
+charts from the candles that the app has fetched, and `backtest` does what RUN BACKTEST does.
+
+### 1 HOUR and 15 MIN
+
+After every 15-minute candle the running app asks INDmoney for today's candles, five stocks in one
+request, and then works out the lists. IPO requests always go first. A round is about 175 requests.
+This needs the token (see "Live data from INDmoney"). Without it the two short charts keep their last
+lists with their date, and DAILY goes on. Missed days are fetched first. A stock with missing candles
+is left out of the lists until they are there, and the page names it. `CHARTS WAITING: ...` says what
+is still missing.
+
+INDmoney often sends a candle with moving prices and volume 0; these two charts use it, because its
+prices are right and the cup rules use no volume (the IPO strategy still rejects it).
+
+### LIVE and REBUILT
+
+`LIVE` means the app had saved the signal in time to have bought: on DAILY before 09:00 of the buy
+day, on the short charts before the next candle was over. Everything else is `REBUILT`: worked out
+afterwards from old prices, also everything of the first start. A rebuilt trade never becomes live.
+A saved LIVE signal, buy or sale is never changed or removed, except by a split or bonus.
+
+Live prices during market hours are shown beside the lists, marked `provisional`. They never make a
+signal, a buy or a sale.
+
+### CHECK PRICES
+
+Something does not fit, so look at the stock's prices yourself before you believe the figures:
+
+- a new calculation from the prices gives another signal, buy or sale than the saved one (the saved
+  one is kept);
+- prices were rescaled and NSE's list gives no reason;
+- a stock's 15-minute candles are more than 0.5% off NSE's high or low of the day, also after they
+  were asked for a second time. This happens for many stocks on a normal day.
+
+The trades stay in the totals at their saved prices.
+
+### Files
+
+Everything is in `data/cup/`: the price history and candles, `books/` (the paper trades),
+`activity.jsonl` (everything that happened, only ever added to), `views/` (what the page shows, the
+backtest too) and the NSE files in `nse/`. It is a few hundred MB.
+
+**Keep a copy of `data/cup/books` and `data/cup/activity.jsonl`: the LIVE marks cannot be rebuilt.**
+A damaged file is reported and left as it is. Put back the copy, or move the file away to have it built
+again.
+
+To start afresh, stop the app, delete `data/cup` and start it again. This needs the price history
+folder (or `CUP_PACK`), and all trades are REBUILT again. The IPO files in the other folders of `data/`
+are not touched.
+
 ## CSV formats
 
 Save as UTF-8. Excel likes to reformat dates, so check them after editing.
@@ -332,6 +424,9 @@ so check it against NSE's official list. A scan in a year with no dates prints a
 main window (the pack's candles end after 12 days, so the test sets the last breakout day to 10). It needs
 `replay-pack.zip` in the folder that holds this project (or its path in `REPLAY_PACK`) and is
 skipped without it. Run it after any change to the rules.
+
+The tests named `test_cup_*.py` that work on real prices need the cup and handle price history (its
+folder as above, or in `CUP_PACK`) and are skipped without it.
 
 ## Another data source
 

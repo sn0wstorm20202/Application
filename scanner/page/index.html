@@ -47,6 +47,23 @@
   <div id="setups" class="scroll"></div>
   <div id="portfolio" class="scroll" hidden></div>
 </section>
+<section id="cup-panel" class="panel">
+  <h2>LIVE</h2>
+  <div class="run">
+    <span id="cup-versions" class="switch"></span>
+    <span id="cup-charts" class="switch"></span>
+  </div>
+  <div id="cup-rules" class="run"></div>
+  <div id="cup-head" class="run"></div>
+  <div id="cup-message" class="run"></div>
+  <ul id="cup-labels" class="legend"></ul>
+  <div id="cup-test" class="run" hidden>
+    <button id="cup-run" type="button" disabled>RUN BACKTEST</button>
+    <span id="cup-run-text"></span>
+    <a id="cup-download" download hidden>DOWNLOAD CSV</a>
+  </div>
+  <div id="cup" class="scroll"></div>
+</section>
 <ul class="legend live-view">
   <li>n/a: the source does not publish it. Upcoming IPOs often have no dates, price or size yet.</li>
   <li>Market cap: only after listing on NSE's main board. Before that there is no reliable source; see the prospectus.</li>
@@ -59,6 +76,10 @@
 <section class="news live-view">
   <h2 id="problems-title">DATA PROBLEMS</h2>
   <div id="problems" class="scroll"></div>
+</section>
+<section id="cup-news" class="news">
+  <h2 id="cup-problems-title">DATA PROBLEMS</h2>
+  <div id="cup-problems" class="scroll"></div>
 </section>
 </body>
 </html>

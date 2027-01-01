@@ -177,13 +177,18 @@ def _epoch_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
 
+LAST = 2  # a third kind of `background`: its requests go after all others
+
+
 class Limiter:
-    """Spaces the requests of the whole program. Background work waits while a live scan runs."""
+    """Spaces the requests of the whole program. Background work waits while a live scan runs,
+    and work that is LAST also while any other request waits."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._idle = threading.Condition()
         self._scans = 0
+        self._waiting = 0  # requests that are not LAST and wait for their turn
         self._last = 0.0
 
     @contextmanager
@@ -197,14 +202,48 @@ class Limiter:
                 self._scans -= 1
                 self._idle.notify_all()
 
-    def wait(self, background: bool = False) -> None:
+    def wait(self, background: bool | int = False) -> None:
         """Return when the next request may be sent."""
+        if background == LAST:
+            self._wait_last()
+            return
         if background:
             with self._idle:
                 self._idle.wait_for(lambda: not self._scans)
-        with self._lock:
-            clock.sleep(max(0.0, self._last + SECONDS_BETWEEN_CALLS - clock.monotonic()))
-            self._last = clock.monotonic()
+        with self._idle:
+            self._waiting += 1
+        counted = True
+        try:
+            with self._lock:
+                self._count_out()
+                counted = False
+                self._space()
+                self._last = clock.monotonic()
+        finally:
+            if counted:
+                self._count_out()
+
+    def _count_out(self) -> None:
+        with self._idle:
+            self._waiting -= 1
+            self._idle.notify_all()
+
+    def _space(self) -> None:
+        clock.sleep(max(0.0, self._last + SECONDS_BETWEEN_CALLS - clock.monotonic()))
+
+    def _free(self) -> bool:
+        return not self._scans and not self._waiting
+
+    def _wait_last(self) -> None:
+        while True:
+            with self._idle:
+                self._idle.wait_for(self._free)
+            with self._lock:
+                self._space()
+                with self._idle:  # something may have come meanwhile: then give the turn back
+                    if self._free():
+                        self._last = clock.monotonic()
+                        return
 
 
 LIMITER = Limiter()
@@ -216,6 +255,8 @@ class IndmoneyFeed:
     label = "INDMONEY DATA"
     background = False  # True: its requests give way to a live scan
     nse_files = 8  # NSE daily files that one feed may ask for
+    # True: a finished 15-minute or 1-hour candle with volume 0 and moving prices is used.
+    use_moving_without_volume = False
 
     def __init__(
         self,
@@ -519,12 +560,15 @@ class IndmoneyFeed:
                     # A day's first candle carries the time of its first trade (09:38 after
                     # a listing auction), but still ends with its normal slot.
                     start -= (start - session_open(start.date())) % SLOTS[tf]
-                if not float(row["v"]):  # nothing traded, so its prices are not real
+                if not float(row["v"]):  # nothing traded, or INDmoney left the volume out
                     # One flat price: the share was locked. Moving prices with no volume are a
-                    # fault of INDmoney, so those stay missing.
+                    # fault of INDmoney, so those stay missing, unless the class uses them.
                     if tf is not Timeframe.D1 and _flat(row):
                         self.untraded.setdefault(symbol, set()).add((tf, start))
-                    continue
+                        continue
+                    if (tf is Timeframe.D1 or not self.use_moving_without_volume
+                            or candle_end(start, tf) > self._now):
+                        continue
                 # While a candle forms its values can briefly disagree. Only its open is used.
                 names = "oooo" if candle_end(start, tf) > self._now else "ohlc"
                 candle = make_candle(start, tf, *(str(row[name]) for name in names))
