@@ -243,6 +243,41 @@ def test_a_daily_candle_that_comes_late_is_taken(tmp_path):
     assert_same(live, direct, at(5, "09:45"))
 
 
+def old_copy(api, last, change=None):
+    """INDmoney answers a daily request that ends at midnight without the day `last`."""
+    def fetch(url, token):
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        old = "/1day" in url and int(query["end_time"]) % 60_000 == 0
+        cut = lambda rows: [r for r in rows if r["ts"] < last.timestamp()]  # noqa: E731
+        api.edit = cut if old else change or (lambda rows: rows)
+        try:
+            return api(url, token)
+        finally:
+            api.edit = lambda rows: rows
+
+    fetch.urls, fetch.nse = api.urls, api.nse
+    return fetch
+
+
+def test_an_old_copy_without_the_last_day_is_completed(tmp_path):
+    api = FakeApi(charts(breakout=None))
+    whole = Live(tmp_path / "whole", api).scan(at(5, "10:00"))
+    found = Live(tmp_path / "old", old_copy(api, at(4, "00:00"))).scan(at(5, "10:00"))
+    assert found[0] == whole[0] and found[1] == whole[1]
+    assert not any("different prices" in line for line in found[1])
+
+
+def test_a_last_day_on_another_scale_is_not_mixed_in(tmp_path):
+    api = FakeApi(charts(breakout=None))
+
+    def twice(rows):
+        return [{**r, **{k: r[k] * 2 for k in "ohlc"}} for r in rows]
+
+    live = Live(tmp_path, old_copy(api, at(4, "00:00"), twice))
+    matches, problems = live.scan(at(5, "10:00"))[:2]
+    assert matches == [] and any("different prices" in line for line in problems)
+
+
 def test_two_prices_for_one_finished_day_are_reported(tmp_path):
     api = FakeApi(charts(breakout=None))
     live = Live(tmp_path, api)

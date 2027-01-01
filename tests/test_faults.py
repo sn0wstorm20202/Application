@@ -27,18 +27,22 @@ def test_a_zero_qib_is_never_final():
     assert ipos.final_qib(ipo(qib=Decimal("0"))) is None
 
 
-def test_a_ruled_out_company_from_the_ipo_list_is_not_scanned(tmp_path, monkeypatch):
-    book = IpoBook([ipo(qib=Decimal("22"))], NOW, False, [])
+@pytest.mark.parametrize("changes, scanned", [
+    (dict(qib=Decimal("0.4")), ["TEST"]), (dict(final=False), ["TEST"]), (dict(board="sme"), []),
+    (dict(name="Test InvIT"), []),
+])
+def test_only_the_kind_of_share_decides_what_is_scanned(tmp_path, monkeypatch, changes, scanned):
+    book = IpoBook([ipo(**changes)], NOW, False, [])
     monkeypatch.setattr(ipos, "load", lambda data_dir: book)
     args = cli.parse_args(["--live", "--data-dir", str(tmp_path)])
     args.as_of = NOW
-    assert cli.read_inputs(args, NOW).companies == []
+    assert [c.symbol for c in cli.read_inputs(args, NOW).companies] == scanned
 
 
 def test_the_ipo_view_follows_companies_csv():
-    given = inputs([ipo()], typed={"TEST": company(qib="22")})
+    given = inputs([ipo()], typed={"TEST": company(board="sme")})
     text, _ = report.strategy_view(report.ipo_breakout, ipo(), given, taken(given), NOW)
-    assert text == "QIB too low (22x, must be above 50x)"
+    assert text == "Left out by the strategy"
 
 
 @pytest.fixture

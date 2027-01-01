@@ -12,7 +12,7 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -49,6 +49,7 @@ from scanner.report import Inputs, money, when
 
 FOLDER = "backtest"  # in the data folder
 COSTS_PCT = Decimal("0.5")
+QIB_LINE = Decimal("50")  # splits the result for the reader, it rules nobody out
 SOLD_OUT = Decimal("0.0001")  # a share this small is what rounding left of a third
 JUMP_DOWN, JUMP_UP = Decimal("0.75"), Decimal("1.35")  # open over the close before it
 FAILURES_IN_A_ROW = 5
@@ -250,15 +251,17 @@ def universe(
         raise FeedDown(f"{history_file.name} gives no company. {' '.join(problems)}".strip())
     found = {company.symbol: company for company in listed}
     for ipo in book.ipos:
-        qib = ipos.final_qib(ipo)
         if (
             ipo.board == "mainboard" and not ipos.is_trust(ipo) and ipo.nse_symbol
-            and ipo.nse_listing_date and qib
+            and ipo.nse_listing_date
         ):
-            found.setdefault(
-                ipo.nse_symbol,
-                Company(ipo.nse_symbol, ipo.name, ipo.nse_listing_date, ipo.board, qib),
-            )
+            known = found.get(ipo.nse_symbol)
+            qib = ipos.final_qib(ipo)
+            if known is None:
+                found[ipo.nse_symbol] = Company(
+                    ipo.nse_symbol, ipo.name, ipo.nse_listing_date, ipo.board, qib)
+            elif known.qib is None:
+                found[ipo.nse_symbol] = replace(known, qib=qib)
     wanted = [
         company for company in found.values()
         if not strategy.is_excluded(company)
@@ -469,8 +472,15 @@ def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trad
         for tf, name in report.CHART_NAMES.items()
     ]
 
-    headings = ["SYMBOL", "BOUGHT", "PRICE", "FIRST CHART", "STOP"]
-    numeric = [2, 4]
+    by_qib = [
+        ("Above 50x", [t for t in trades if (q := t.match.company.qib) is not None and q > QIB_LINE]),
+        ("50x or less",
+         [t for t in trades if (q := t.match.company.qib) is not None and q <= QIB_LINE]),
+        ("Not known", [t for t in trades if t.match.company.qib is None]),
+    ]
+
+    headings = ["SYMBOL", "QIB", "BOUGHT", "PRICE", "FIRST CHART", "STOP"]
+    numeric = [1, 3, 5]
     for plan in plans:
         numeric.append(len(headings))
         headings += [f"{plan.name} RETURN", f"{plan.name} EXIT"]
@@ -478,7 +488,8 @@ def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trad
     for trade in trades:
         match = trade.match
         row = [
-            match.company.symbol, when(match.entry_at), money(match.entry_price),
+            match.company.symbol, report.qib_text(match.company.qib), when(match.entry_at),
+            money(match.entry_price),
             report.CHART_NAMES[match.breakouts[0].timeframe], money(match.stop_loss),
         ]
         for e in trade.exits:
@@ -489,6 +500,8 @@ def _tables(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Trad
         result,
         _split("BY BUYING YEAR", "YEAR", plans, by_year),
         _split("BY FIRST CHART", "FIRST CHART", plans, by_chart),
+        _split("BY QIB SUBSCRIPTION (SHOWN ONLY, NOT A RULE)", "QIB", plans,
+               [group for group in by_qib if group[1]]),
         {**_table(f"TRADES ({len(trades)})", [*headings, "NOTE"], numeric, rows), "opens": True},
     ]
 
@@ -529,7 +542,8 @@ def _csv_text(plans: tuple[ExitPlan, ...], trades: list[Trade], without: list[Tr
         match = trade.match
         company = match.company
         row = [
-            company.symbol, company.listing_date, f"{company.qib:f}",
+            company.symbol, company.listing_date,
+            "" if company.qib is None else f"{company.qib:f}",
             match.breakouts[0].timeframe.value, f"{match.breakouts[0].start:%Y-%m-%d %H:%M}",
             f"{match.entry_at:%Y-%m-%d %H:%M}", match.entry_price, match.stop_loss,
             match.listing_day_high,
@@ -581,7 +595,9 @@ def _slug(strategy: ModuleType) -> str:
 
 def _rules(strategy: ModuleType) -> str:
     """What the figures depend on, so that a result made with other rules is not shown."""
-    return repr((strategy.MAIN_WINDOW_LAST_DAY, strategy.EXIT_PLANS, COSTS_PCT))
+    return repr(
+        (getattr(strategy, "UNIVERSE", ""), strategy.MAIN_WINDOW_LAST_DAY, strategy.EXIT_PLANS,
+         COSTS_PCT))
 
 
 class Backtester:

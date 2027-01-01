@@ -57,22 +57,19 @@ def scan_inputs(tmp_path, monkeypatch, *found):
     (dict(planned_listing=date(2025, 3, 20)), False),  # long over
     (dict(close_date=date(2025, 7, 29)), True),        # no planned date: 7 days after closing
     (dict(close_date=date(2025, 7, 31)), False),
-    (dict(close_date=date(2025, 7, 29), qib=Decimal("22")), False),
+    (dict(close_date=date(2025, 7, 29), qib=Decimal("22")), True),
     (dict(close_date=date(2025, 7, 29), final=False), True),
     (dict(close_date=date(2025, 7, 29), board="sme"), False),
     (dict(close_date=date(2025, 7, 29), name="Test InvIT"), False),
 ])
-def test_a_passing_ipo_missing_from_nse_is_reported(tmp_path, monkeypatch, changes, reported):
+def test_an_ipo_missing_from_nse_is_reported(tmp_path, monkeypatch, changes, reported):
     item = ipo(**NOT_LISTED, **changes)
     found = scan_inputs(tmp_path, monkeypatch, item)
     assert found.companies == []
     assert [line[:18] for line in found.problems] == (["TEST: not scanned."] if reported else [])
     if reported:
-        if item.final:
-            assert "Its QIB passes and" in found.problems[0]
-            assert view(item, listed=False) == ("QIB passes, not in NSE's list", "warn")
-        else:
-            assert "Its final QIB is not known and" in found.problems[0]
+        assert "It should be listed by now" in found.problems[0]
+        assert view(item, listed=False) == ("Not in NSE's list", "warn")
         (tmp_path / "companies.csv").write_text(
             "symbol,name,listing_date,board,qib_subscription\nTEST,T,2025-08-05,mainboard,80\n")
         assert scan_inputs(tmp_path, monkeypatch, item).problems == []

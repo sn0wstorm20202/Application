@@ -23,7 +23,7 @@ from scanner.market import (
     session_open,
 )
 
-# Each strategy is a module with NAME, QIB_MUST_EXCEED, LAST_BREAKOUT_DAY, SHOWN_DAYS,
+# Each strategy is a module with NAME, UNIVERSE, LAST_BREAKOUT_DAY, SHOWN_DAYS,
 # is_excluded(company) and find_match(...). Optional: ended(...), why a company is of no more
 # interest; window_label(day), needed if its matches have a breakout_day; and EXIT_PLANS
 # (market.ExitPlan) with MAIN_WINDOW_LAST_DAY, without which there is no backtest and there are no
@@ -339,6 +339,10 @@ def holiday_warning(holidays: set[date], now: datetime) -> str:
 # The IPO list
 
 
+def qib_text(qib: Decimal | None) -> str | None:
+    return None if qib is None else f"{money(qib)}x"
+
+
 def symbol_of(ipo: Ipo) -> str:
     """NSE's symbol, else INDmoney's, else ""."""
     return ipo.nse_symbol or ipo.page_symbol or ""
@@ -394,13 +398,12 @@ def listed_companies(book: IpoBook, holidays: set[date], now: datetime) -> list[
 
 
 def not_listed(book: IpoBook, known: set[str], now: datetime) -> list[str]:
-    """A line for each IPO that may pass and should trade by now, but is not in NSE's list."""
+    """A line for each IPO that should trade by now, but is not in NSE's list."""
     today = now.date()
     return [
         f"{symbol_of(ipo) or ipo.name}: not scanned. "
-        f"Its {'final QIB is not known' if ipos.final_qib(ipo) is None else 'QIB passes'} and it "
-        "should be listed by now, but it is not in NSE's share list. Add it to companies.csv if "
-        "it is listed."
+        "It should be listed by now, but it is not in NSE's share list. Add it to companies.csv "
+        "if it is listed."
         for ipo in book.ipos
         if ipos.awaits_listing(ipo, today)
         and ipos.listing_due(ipo) < today
@@ -452,7 +455,6 @@ def strategy_view(
     stage = ipos.stage(ipo, today)
     calendar = TradingCalendar(inputs.holidays, set())
     listing = company.listing_date
-    listed = listing is not None and listing <= today
 
     if ipos.is_trust(ipo):
         return "Not a share (InvIT or REIT)", "out"
@@ -461,21 +463,18 @@ def strategy_view(
     if stage == "upcoming":
         return "Not open yet", "out"
     if stage == "open":
-        return "Bidding open, QIB not final", "wait"
-    if company.qib is None:
-        return ("Not checked, no final QIB", "warn") if listed else ("QIB not final yet", "wait")
+        return "Bidding open", "wait"
     if strategy.is_excluded(company):
-        qib, limit = (f"{v.normalize():f}" for v in (company.qib, strategy.QIB_MUST_EXCEED))
-        return f"QIB too low ({qib}x, must be above {limit}x)", "out"
+        return "Left out by the strategy", "out"
     if listing is None:
         if ipo.nse_listing_date:  # listed, but the row in companies.csv has no date
             return "Not scanned", "warn"
         due = ipos.listing_due(ipo)
         if due is None or due >= today:
-            return "QIB passes, not listed yet", "watch"
-        return "QIB passes, not in NSE's list", "warn"
+            return "Not listed yet", "watch"
+        return "Not in NSE's list", "warn"
     if listing > today:
-        return "QIB passes, not listed yet", "watch"
+        return "Not listed yet", "watch"
     if listing == today and now < session_close(today):
         return "Listing day, checked after the close", "watch"
     if scan:

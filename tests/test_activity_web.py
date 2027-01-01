@@ -52,7 +52,7 @@ def everything(tmp_path):
     late = match("LATE", n=4, breakout_day=11)
     made_candles = {M15: [], D1: [d1(4, 100, 131, 99, 128)], report.Timeframe.H1: []}
     found = inputs([ipo(), ipo(slug="low", name="Low Ltd", nse_symbol="LOW", page_symbol="LOW",
-                               qib=ipo_breakout.QIB_MUST_EXCEED)])
+                               status="upcoming", close_date=None)])
 
     def take(given):
         return report.Scan(now, None, [late], [], False, "", {}, {"LATE": made_candles})
@@ -173,7 +173,7 @@ def test_live_for_stocks_that_are_no_paper_trade(tmp_path):
 def test_live_for_a_company_that_the_rules_leave_out(tmp_path):
     made, _ = everything(tmp_path)
     left_out = made.activity(1, "live", "LOW")
-    assert left_out["entry"] == ["QIB too low (50x, must be above 50x)"]
+    assert left_out["entry"] == ["Not open yet"]
     assert [h["activity"] for h in left_out["holds"]] == [[], []]
 
 

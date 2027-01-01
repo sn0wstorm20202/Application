@@ -84,12 +84,12 @@ def test_case2_aequs_stop_not_hit_one_paisa_above():
 
 # --- Case 3: boundaries ------------------------------------------------------------
 
-@pytest.mark.parametrize("qib, shown", [("50", False), ("50.01", True), ("49.99", False)])
-def test_case3_qib_must_be_above_50(qib, shown):
+@pytest.mark.parametrize("qib", ["0.4", "50", "50.01", None])
+def test_any_qib_or_none_gives_the_same_result(qib):
+    usual, lines = run(at(2, "09:15"), m15=setup15())
     match, problems = run(at(2, "09:15"), m15=setup15(), who=company(qib=qib))
-    assert (match is not None) is shown
-    if not shown:
-        assert problems == []
+    assert match is not None and problems == lines
+    assert replace(match, company=usual.company) == usual
 
 
 def test_sme_is_silently_excluded():
@@ -476,7 +476,7 @@ def test_case13_date_with_candles_counts_even_if_listed_as_holiday():
 
 # --- Problem lines -----------------------------------------------------------------
 
-@pytest.mark.parametrize("missing", ["listing", "board", "qib"])
+@pytest.mark.parametrize("missing", ["listing", "board"])
 def test_case14_missing_input_gives_one_problem_line(missing):
     who = company(**{missing: None})
     match, problems = run(at(2, "09:15"), m15=setup15(), d1=[listing_daily()], who=who)

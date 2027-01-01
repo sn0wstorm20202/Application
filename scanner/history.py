@@ -152,6 +152,8 @@ class HistoryFeed(IndmoneyFeed):
             answer = self._window(
                 code, tf, datetime.combine(first, time(0), IST), datetime.combine(end, time(0), IST)
             )
+            if tf is Timeframe.D1 and end > through:
+                answer = self._with_last_day(code, answer, first, end)
             found = [row for row in answer if first <= _day(row) < end]
             hole = hole or (not found and self._is_hole(first, end))
             if last is not None:
@@ -169,6 +171,31 @@ class HistoryFeed(IndmoneyFeed):
             save(self._path(company.symbol, tf), kept)
             first = end
         return kept
+
+    def _with_last_day(self, code: str, rows: list[dict], first: date, end: date) -> list[dict]:
+        """The daily rows with the last day before `end`, if INDmoney has it after all.
+
+        For hours after midnight it can answer the same request with an old copy that lacks the
+        newest day, and a request for another moment with the whole chart.
+        """
+        last = end - timedelta(days=1)
+        while last.weekday() >= 5:
+            last -= timedelta(days=1)
+        if last < first or any(_day(row) == last for row in rows):
+            return rows
+        start = max(first, last - timedelta(days=7))
+        # The next day's candle starts hours later, so these seconds only make it another request.
+        aside = timedelta(seconds=1 + self._now.minute * 60 + self._now.second)
+        try:
+            more = self._window(
+                code, Timeframe.D1, datetime.combine(start, time(0), IST),
+                datetime.combine(end, time(0), IST) + aside)
+        except ValueError:
+            return rows
+        newest = max(map(_day, rows), default=first - timedelta(days=1))
+        if _prices(more, start, newest) != _prices(rows, start, newest):
+            return rows  # not on the same scale, so nothing is mixed
+        return rows + [row for row in more if newest < _day(row) < end]
 
     def _latest(self, tf: Timeframe, codes: list[str], first: date) -> dict:
         """The rows of each code since `first`, or its ValueError. Raises ValueError for them all."""
@@ -247,7 +274,7 @@ class LiveFeed(HistoryFeed):
     def _wanted(self, company: Company) -> bool:
         """As IndmoneyFeed: else there is nothing to ask for."""
         listing = company.listing_date
-        if listing is None or company.board is None or company.qib is None:
+        if listing is None or company.board is None:
             return False
         return timedelta(0) <= self._now.date() - listing <= FOLLOWED_FOR
 

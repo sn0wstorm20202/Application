@@ -261,10 +261,10 @@ def test_the_columns_and_an_answer_without_check(tmp_path):
             for row in rows:
                 row.pop("check", None)
     seen = page(first, row="1 TEST", later=later)
-    assert "SYMBOLSTATUSP&L RSP&L %COMPANYMARKDAYWINDOWFIRST CHARTBOUGHTBUY" in (
+    assert "SYMBOLSTATUSP&L RSP&L %COMPANYQIBMARKDAYWINDOWFIRST CHARTBOUGHTBUY" in (
         seen["setups"]["setups"])
     assert "+25%+50%EXITWAITING" in seen["setups"]["setups"]
-    assert "SYMBOLSTATUSP&L RSP&L %BOUGHTDAYSSHARES LEFTBUYPRICEPRICE OFNEXT TARGET" in (
+    assert "SYMBOLSTATUSP&L RSP&L %QIBBOUGHTDAYSSHARES LEFTBUYPRICEPRICE OFNEXT TARGET" in (
         seen["portfolio"]["portfolio"])
     assert "STOP NOWDAYS LEFT" in seen["portfolio"]["portfolio"]
     assert "undefined" not in json.dumps(seen)

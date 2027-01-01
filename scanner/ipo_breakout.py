@@ -30,8 +30,10 @@ from scanner.market import (
 
 NAME = "IPO Breakout"
 
+# The QIB figure is shown but is no rule. Change this text when the rule below changes: saved
+# backtests are then asked for again, and past paper trades are filled in for all companies.
+UNIVERSE = "every mainboard IPO"
 EXCLUDED_BOARD = "sme"
-QIB_MUST_EXCEED = Decimal("50")
 SETUP_FALL_PCT = Decimal("3")
 SETUP_MIN_INTRADAY = timedelta(minutes=120)
 SETUP_MIN_DAILY_CANDLES = 1
@@ -99,10 +101,8 @@ def window_label(day: int) -> tuple[str, str]:
 
 
 def is_excluded(company: Company) -> bool:
-    """The board or QIB rules this company out, so nothing about it is reported."""
-    return company.board == EXCLUDED_BOARD or (
-        company.qib is not None and company.qib <= QIB_MUST_EXCEED
-    )
+    """The board rules this company out, so nothing about it is reported."""
+    return company.board == EXCLUDED_BOARD
 
 
 def _listing_day_high(candles: CandleSet, listing: date) -> tuple[Decimal | None, list[str]]:
@@ -583,7 +583,6 @@ def _judge(
         for label, value in (
             ("listing date", listing),
             ("board", company.board),
-            ("QIB subscription", company.qib),
         )
         if value is None
     ]

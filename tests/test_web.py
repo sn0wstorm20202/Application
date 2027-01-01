@@ -65,14 +65,14 @@ NOT_LISTED = dict(nse_symbol=None, nse_listing_date=None)
     (dict(name="NDR InvIT Trust"), {}, "Not a share (InvIT or REIT)", "out"),
     (dict(board=None), {}, "Not checked, board unknown", "warn"),
     (dict(status="upcoming", close_date=None, **NOT_LISTED), {}, "Not open yet", "out"),
-    (dict(status="ongoing", close_date=date(2025, 8, 8)), {}, "Bidding open, QIB not final", "wait"),
-    (dict(final=False, **NOT_LISTED), {}, "QIB not final yet", "wait"),
-    (dict(final=False), {}, "Not checked, no final QIB", "warn"),
-    (dict(qib=Decimal("22.0")), {}, "QIB too low (22x, must be above 50x)", "out"),
-    (NOT_LISTED, {}, "QIB passes, not listed yet", "watch"),
-    (dict(planned_listing=date(2025, 8, 6), **NOT_LISTED), {}, "QIB passes, not listed yet", "watch"),
-    (dict(nse_listing_date=date(2025, 8, 7)), {}, "QIB passes, not listed yet", "watch"),
-    (dict(planned_listing=date(2025, 8, 5), **NOT_LISTED), {}, "QIB passes, not in NSE's list", "warn"),
+    (dict(status="ongoing", close_date=date(2025, 8, 8)), {}, "Bidding open", "wait"),
+    (dict(final=False, **NOT_LISTED), {}, "Not listed yet", "watch"),
+    (dict(final=False), {}, "Watching, day 3", "watch"),
+    (dict(qib=Decimal("0.4")), {}, "Watching, day 3", "watch"),
+    (NOT_LISTED, {}, "Not listed yet", "watch"),
+    (dict(planned_listing=date(2025, 8, 6), **NOT_LISTED), {}, "Not listed yet", "watch"),
+    (dict(nse_listing_date=date(2025, 8, 7)), {}, "Not listed yet", "watch"),
+    (dict(planned_listing=date(2025, 8, 5), **NOT_LISTED), {}, "Not in NSE's list", "warn"),
     (dict(nse_listing_date=date(2025, 8, 6)), {}, "Listing day, checked after the close", "watch"),
     ({}, dict(now=at(69, "15:30")), "Watching, day 69", "watch"),
     ({}, dict(now=at(69, "15:31")), "Past day 69, no longer shown", "out"),
@@ -104,10 +104,7 @@ def test_companies_from_the_ipo_list():
     ]
     listed = report.listed_companies(IpoBook(found, None, False, []), set(), NOW)
     assert [(c.symbol, c.qib) for c in listed] == [("TEST", Decimal("80")), ("PROV", None)]
-    candles = {tf: [] for tf in report.Timeframe}
-    _, problems = ipo_breakout.find_match(
-        listed[1], candles, report.TradingCalendar(set(), set()), NOW)
-    assert "not checked, missing or invalid QIB subscription" in problems[0]
+    assert not any(ipo_breakout.is_excluded(c) for c in listed)
 
 
 def test_companies_csv_wins_and_a_disagreement_is_reported(tmp_path, monkeypatch):
@@ -118,7 +115,8 @@ def test_companies_csv_wins_and_a_disagreement_is_reported(tmp_path, monkeypatch
     args = cli.parse_args(["--live", "--data-dir", str(tmp_path)])
     args.as_of = NOW
     found = cli.read_inputs(args, NOW)
-    assert found.companies == [] and found.typed["TEST"].name == "Typed"  # ruled out, not scanned
+    assert [(c.name, c.qib) for c in found.companies] == [("Typed", 22)]
+    assert found.typed["TEST"].name == "Typed"
     assert found.problems == [
         "TEST: companies.csv and the IPO list disagree (QIB 22 / 141.112, "
         "listing date 2025-08-04 / 2025-08-05). companies.csv is used."
@@ -152,17 +150,19 @@ def test_the_sample_page(sample, capsys):
     for signal in state["signals"]:
         for line in signal["lines"]:
             assert line in printed
-    assert [s["symbol"] for s in state["signals"]] == ["SIGNAL", "CLOSED", "FORMED", "SKIPPED"]
-    assert [s["entry"] for s in state["signals"]] == ["1,135.15", None, None, None]
+    assert [s["symbol"] for s in state["signals"]] == [
+        "LOWQIB", "SIGNAL", "CLOSED", "FORMED", "SKIPPED"]
+    assert [s["qib"] for s in state["signals"]][:2] == ["22.00x", "112.40x"]
+    assert [s["entry"] for s in state["signals"]] == ["1,135.15", "1,135.15", None, None, None]
     views = {i["name"]: i["views"][0]["text"] for i in state["ipos"]}
     names = ["Signal", "Breakout Closed", "Setup Formed", "Low QIB", "No Setup", "Skipped", "Open",
              "Planned", "Upcoming", "Awaiting", "Old"]
     assert [views[f"Sample {name} Ltd"] for name in names] == [
         "Confirmed signal, MAIN WINDOW",
         "Breakout closed, waiting for the next open, MAIN WINDOW",
-        "Setup formed, waiting for breakout", "QIB too low (22x, must be above 50x)",
-        "Watching, day 3", "Skipped, do not buy, MAIN WINDOW", "Bidding open, QIB not final",
-        "Not open yet", "Not open yet", "QIB passes, not listed yet",
+        "Setup formed, waiting for breakout", "Confirmed signal, MAIN WINDOW",
+        "Watching, day 3", "Skipped, do not buy, MAIN WINDOW", "Bidding open",
+        "Not open yet", "Not open yet", "Not listed yet",
         "Past day 69, no longer shown"]
     assert all(i["anchor"] is None for i in state["ipos"])
 
@@ -234,7 +234,7 @@ def test_market_cap(answer, cap, problems):
 
 def test_a_second_strategy_appears_by_itself(monkeypatch):
     second = SimpleNamespace(
-        NAME="Second", QIB_MUST_EXCEED=Decimal("1"), LAST_BREAKOUT_DAY=8, SHOWN_DAYS=1,
+        NAME="Second", LAST_BREAKOUT_DAY=8, SHOWN_DAYS=1,
         is_excluded=lambda who: False, find_match=lambda *args: (None, []))
     monkeypatch.setattr(report, "STRATEGIES", [ipo_breakout, second])
     made = monitor(cli.parse_args(["--sample", "--web"]))

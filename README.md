@@ -27,6 +27,9 @@ day, so nothing is shown after day 69. A main-window signal is followed as a pap
 (see "Trade setups and portfolio"). While a company waits for a breakout, the app shows how far its
 last price is below the listing-day high and lists the nearest first.
 
+Every mainboard IPO is watched. The QIB subscription is shown beside each company but rules nobody out.
+SME IPOs, InvITs and REITs are left out.
+
 ## Daily use
 
 One command, one address:
@@ -106,8 +109,7 @@ The IPO list starts only some weeks before the first run, so `--live` also takes
 **Kept candles.** The candles of completed days are kept in `data/live`, and a scan asks only for today's:
 3 requests for every 5 companies (15 for 25 companies, and 1 for the market caps). The first scan of a day
 asks for about 3 more for each company, and the first start for about 15 to 27 each, so it takes a few
-minutes. About 8,000 requests a day for 25 companies, and with the paper trades of the page under
-10,000; INDmoney allows 100,000.
+minutes. About 8,000 requests a day for 25 companies, so about 20,000 for 60; INDmoney allows 100,000.
 
 - The kept daily chart is compared with INDmoney's on the first scan after 09:00 each day. After a split or
   bonus the company's candles are fetched again.
@@ -163,8 +165,8 @@ RUN BACKTEST. It needs live data and the token; with `--sample --web` the view o
 goes on in the background. The first one takes a few minutes, later ones fetch only the missing
 days. The last finished result is shown again after a restart, and DOWNLOAD CSV gives its trades.
 
-- **Companies:** those in `ipo_history.csv` (mainboard IPOs since 2020 with final QIB above 50x), plus
-  newer listings from the IPO list.
+- **Companies:** those in `ipo_history.csv` (mainboard IPOs since 2020, with any QIB), plus
+  newer listings from the IPO list. BY QIB SUBSCRIPTION splits the result, but QIB is not a rule.
 - **Main window only:** only breakouts on trading days 2 to 10 are counted. Later ones are shown live,
   but not mixed in.
 - **Rules:** entries come from the same code as the live signals, exits from the strategy's two exit
@@ -291,7 +293,8 @@ symbol,name,listing_date,board,qib_subscription
 EXAMPLE,Example Ltd,2025-08-05,mainboard,112.4
 ```
 
-`board` is `mainboard` or `sme`. `qib_subscription` is the final QIB figure in times.
+`board` is `mainboard` or `sme`. `qib_subscription` is the final QIB figure in times. It is only
+shown and may be empty.
 
 `data/candles/<SYMBOL>_15m.csv`, `_1h.csv`, `_1d.csv` (any of the three may be missing):
 

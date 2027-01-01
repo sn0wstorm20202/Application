@@ -111,6 +111,7 @@ def _signal(match, sample: bool) -> dict:
         "tone": report.TONES[match.state],
         "symbol": match.company.symbol,
         "name": match.company.name,
+        "qib": report.qib_text(match.company.qib),
         "day": match.trading_day,
         "window": window,
         "window_tone": tone,

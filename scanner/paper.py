@@ -23,7 +23,7 @@ from fractions import Fraction
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
-from scanner import history, report
+from scanner import history, ipos, report
 from scanner.activity import (
     Bought,
     Details,
@@ -50,7 +50,7 @@ from scanner.backtest import (
     simulate,
     universe,
 )
-from scanner.feed import HISTORY_FILE, FeedDown
+from scanner.feed import HISTORY_FILE, FeedDown, load_companies
 from scanner.history import CHECK_AT, PAPER_FOLDER, HistoryFeed, PaperFeed
 from scanner.indmoney import DAILY_FINAL, IndmoneyFeed, Quote
 from scanner.ipo_breakout import MAX_RANGE_GAP_PCT
@@ -204,6 +204,7 @@ class Book:
     filled_through: date | None = None
     unfilled: tuple[str, ...] = ()
     trades: dict[str, Trade] = field(default_factory=dict)  # by symbol
+    universe: str = ""  # the companies among which past trades were looked for
 
 
 def _price(value: object) -> Decimal:
@@ -219,6 +220,10 @@ def _text(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("not a text")
     return value
+
+
+def _universe(strategy: ModuleType) -> str:
+    return getattr(strategy, "UNIVERSE", "")
 
 
 def _whole(value: object) -> int:
@@ -346,6 +351,7 @@ def parse(data: dict) -> Book:
         None if through is None else date.fromisoformat(through),
         tuple(map(_text, data["unfilled"])),
         {symbol: _trade(symbol, entry) for symbol, entry in data["trades"].items()},
+        _text(data.get("universe", "")),  # a file from before this has none
     )
 
 
@@ -390,6 +396,7 @@ def dump(book: Book) -> dict:
         "version": VERSION,
         "filled_through": None if book.filled_through is None else book.filled_through.isoformat(),
         "unfilled": list(book.unfilled),
+        "universe": book.universe,
         "trades": {symbol: trade(t) for symbol, t in book.trades.items()},
     }
 
@@ -1311,6 +1318,7 @@ class Paper:
         self._doubt: dict[str, Doubt] = {}  # quote and candles on different scales
         self._codes: dict[str, tuple[str, datetime]] = {}
         self._inputs: Inputs | None = None
+        self._qibs: dict[str, Decimal | None] = {}  # by symbol, only to be shown
         self._scan: Scan | None = None  # the last good one
         self._worked = False  # the last round's scan
         self._started = False  # the kept candles were read
@@ -1430,6 +1438,17 @@ class Paper:
                 if changed:
                     self._unsaved[slug] = OTHER_COPY
 
+    def _read_qibs(self, inputs: Inputs) -> dict[str, Decimal | None]:
+        """The typed row wins, then the IPO list, then the history file, as in the scan."""
+        past, _ = load_companies(self._history_file)
+        found = {company.symbol: company.qib for company in past}
+        found |= {
+            ipo.nse_symbol: qib for ipo in inputs.book.ipos
+            if ipo.nse_symbol and (qib := ipos.final_qib(ipo)) is not None}
+        return found | {
+            symbol: company.qib for symbol, company in inputs.typed.items()
+            if company.qib is not None}
+
     def _strategies(self) -> list[tuple[ModuleType, str]]:
         """Those whose paper trades can be worked on."""
         return [
@@ -1542,6 +1561,7 @@ class Paper:
             with self._lock:
                 if inputs is not None:
                     self._inputs = inputs
+                    self._qibs = self._read_qibs(inputs)
                 if scan is not None and not self._worked:
                     self._fill_failed_at = None
                 self._worked = scan is not None
@@ -2169,7 +2189,9 @@ class Paper:
         for strategy, slug in self._strategies():
             book = self._books[slug]
             through = book.filled_through
-            everything = through is None or self._gap(through, yesterday) > SCAN_REACHES
+            everything = (
+                through is None or self._gap(through, yesterday) > SCAN_REACHES
+                or book.universe != _universe(strategy))
             if not everything and (not book.unfilled or slug in self._retried):
                 continue
             borrowed = nullcontext(True) if self._backtester is None else (
@@ -2201,7 +2223,7 @@ class Paper:
         unfilled = set(book.unfilled)
         if not everything:
             companies = [c for c in companies if c.symbol in unfilled]
-        elif book.filled_through is not None:
+        elif book.filled_through is not None and book.universe == _universe(strategy):
             companies = [
                 c for c in companies
                 if c.symbol in unfilled or c.listing_date is None
@@ -2285,7 +2307,8 @@ class Paper:
             tried = {c.symbol for c in companies} | set(trades)
             still = tuple(sorted((set(book.unfilled) - tried) | (set(failed_symbols) - set(trades))))
             through = yesterday if everything else book.filled_through
-            if self._save(slug, Book(through, still, trades)):
+            searched = _universe(strategy) if everything else book.universe
+            if self._save(slug, Book(through, still, trades, searched)):
                 self._retried.add(slug)
             else:
                 raise OSError(self._unsaved[slug])
@@ -2959,6 +2982,7 @@ class Paper:
         counted = bool(trade.shares) and not look.check
         return {
             "symbol": trade.symbol, "name": trade.name, "status": look.status, "tone": look.tone,
+            "qib": report.qib_text(self._qibs.get(trade.symbol)),
             "origin": trade.origin, "day": str(trade.breakout_day), "window": window,
             "window_tone": tone, "chart": report.CHART_NAMES[trade.first_chart],
             "bought": when(trade.buy_at), "buy": _money(buy),
@@ -3011,6 +3035,7 @@ class Paper:
                        for gain, _ in plan.targets]
             rows.append({
                 "symbol": symbol, "name": match.company.name, "status": status, "tone": tone,
+                "qib": report.qib_text(match.company.qib),
                 "origin": None, "day": str(match.breakout_day), "window": window,
                 "window_tone": window_tone,
                 "chart": report.CHART_NAMES[match.breakouts[0].timeframe], "bought": bought,
@@ -3061,6 +3086,7 @@ class Paper:
 
             rows.append({
                 "symbol": trade.symbol, "bought": _day_text(trade.buy_at.date()),
+                "qib": report.qib_text(self._qibs.get(trade.symbol)),
                 "buy": _money(_scaled(trade.buy_price, trade.factor)), **look.row,
                 "pnl": signed(counted.pnl),
                 "pnl_pct": _signed_pct(counted.pct) if shown else None,

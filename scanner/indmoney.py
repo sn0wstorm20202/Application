@@ -448,7 +448,7 @@ class IndmoneyFeed:
 
     def _chart(self, company: Company, tf: Timeframe) -> list[Candle]:
         listing = company.listing_date
-        if listing is None or company.board is None or company.qib is None:
+        if listing is None or company.board is None:
             return []  # the strategy reports what is missing
         if self._now.date() - listing > FOLLOWED_FOR:
             return []

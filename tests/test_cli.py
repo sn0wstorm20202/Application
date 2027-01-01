@@ -13,9 +13,9 @@ from scanner import __main__ as cli
 
 ROOT = Path(__file__).resolve().parent.parent
 
-SHOWN = ["Sample Signal Ltd", "Sample Breakout Closed Ltd", "Sample Setup Formed Ltd",
+SHOWN = ["Sample Low QIB Ltd", "Sample Signal Ltd", "Sample Breakout Closed Ltd", "Sample Setup Formed Ltd",
          "Sample Skipped Ltd"]
-HIDDEN = ["LOWQIB", "Low QIB", "NOSETUP", "No Setup"]
+HIDDEN = ["NOSETUP", "No Setup"]
 
 
 def scan_dir(capsys, path, as_of):
@@ -25,7 +25,7 @@ def scan_dir(capsys, path, as_of):
 
 def check_sample_output(out):
     company_lines = [line for line in out.splitlines() if " Ltd (" in line]
-    assert len(company_lines) == 4
+    assert len(company_lines) == 5
     for name, line in zip(SHOWN, company_lines):  # printed in State order
         assert line.startswith(f"[SAMPLE] {name} (")
     for text in HIDDEN:
@@ -73,6 +73,7 @@ def test_case14_problems_listed_while_other_companies_still_scan(tmp_path, capsy
         "GOOD,Good Co,2025-08-04,mainboard,80",
         "BLANK,Blank Qib Co,2025-08-04,mainboard,",
         "LOW,Lowqib Co,2025-08-04,mainboard,22",
+        "NOBOARD,No Board Co,2025-08-04,,22",
         "SMALL,Smallboard Co,2025-08-04,sme,300",
         "BROKEN,Broken Co,2025-08-04,mainboard,90",
     ]
@@ -84,9 +85,12 @@ def test_case14_problems_listed_while_other_companies_still_scan(tmp_path, capsy
     assert "Good Co (GOOD) - Confirmed signal" in out
     assert "[SAMPLE]" not in out and "FILE DATA" in out
     problems = out.split("Data problems")[1]
-    assert "BLANK" in problems and "QIB" in problems
+    assert "Blank Qib Co (BLANK) - Confirmed signal" in out
+    assert "Lowqib Co (LOW) - Confirmed signal" in out
+    assert "NOBOARD: not checked, missing or invalid board." in problems
+    assert "BLANK: not checked" not in problems and "LOW: not checked" not in problems
     assert "BROKEN_15m.csv row 2" in problems
-    for text in ("LOW", "Lowqib", "SMALL", "Smallboard"):
+    for text in ("SMALL", "Smallboard"):
         assert text not in out
 
 
@@ -196,14 +200,14 @@ def test_excluded_company_with_broken_rows_gives_no_output_at_all(tmp_path, caps
     broken = "start,open,high,low,close\nnonsense,1,2,1,2\n"
     path = write_data(
         tmp_path,
-        ["SMALL,Smallboard Co,04-08-2025,sme,abc", "LOW,Lowqib Co,2025-08-04,neither,22",
+        ["SMALL,Smallboard Co,04-08-2025,sme,abc",
          "SMALL,Smallboard Co,2025-08-04,sme,90", "SMALL CO,Smallboard Co,2025-08-04,sme,90"],
-        {("SMALL", "15m"): broken, ("LOW", "1h"): broken},
+        {("SMALL", "15m"): broken},
     )
     out = scan_dir(capsys, path, "2025-08-05 10:00")
     assert "No matching companies." in out
     assert "Data problems" not in out
-    for text in ("SMALL", "LOW", "row"):
+    for text in ("SMALL", "row"):
         assert text not in out
 
 

@@ -1,41 +1,128 @@
 symbol,name,listing_date,board,qib_subscription
+SBICARD,SBI Cards and Payment Services Limited,2020-03-16,mainboard,
 ROSSARI,Rossari Biotech Limited,2020-07-23,mainboard,85.26
 HAPPSTMNDS,Happiest Minds Technologies Limited,2020-09-17,mainboard,77.43
 ROUTE,ROUTE MOBILE LIMITED,2020-09-21,mainboard,89.76
 CHEMCON,Chemcon Speciality Chemicals Limited,2020-10-01,mainboard,113.54
+ANGELONE,Angel Broking Limited,2020-10-05,mainboard,5.74
 MAZDOCK,Mazagon Dock Shipbuilders Limited,2020-10-12,mainboard,89.71
+UTIAMC,UTI Asset Management Company Limited,2020-10-12,mainboard,3.34
+LIKHITHA,Likhitha Infrastructure Limited,2020-10-15,mainboard,21.99
+EQUITASBNK,Equitas Small Finance Bank Limited,2020-11-02,mainboard,
+GLAND,Gland Pharma Limited,2020-11-20,mainboard,6.40
 RBA,Restaurant Brands Asia Limited,2020-12-14,mainboard,86.64
 BECTORFOOD,Mrs. Bectors Food Specialities Limited,2020-12-24,mainboard,176.85
+AWHCL,Antony Waste Handling Cell Limited,2021-01-01,mainboard,0.89
+IRFC,Indian Railway Finance Corporation Limited,2021-01-29,mainboard,3.78
 INDIGOPNTS,Indigo Paints Limited,2021-02-02,mainboard,189.57
 HOMEFIRST,Home First Finance Company India Limited,2021-02-03,mainboard,52.53
+STOVEKRAFT,Stove Kraft Limited,2021-02-05,mainboard,8.02
+NURECA,Nureca Limited,2021-02-25,mainboard,3.10
 RAILTEL,Railtel Corporation Of India Limited,2021-02-26,mainboard,65.14
 HERANBA,Heranba Industries Limited,2021-03-05,mainboard,67.45
+MTARTECH,MTAR Technologies Limited,2021-03-15,mainboard,
 EASEMYTRIP,Easy Trip Planners Limited,2021-03-19,mainboard,77.53
 ANURAS,Anupam Rasayan India Limited,2021-03-24,mainboard,65.74
+CRAFTSMAN,Craftsman Automation Limited,2021-03-25,mainboard,5.21
 LXCHEM,Laxmi Organic Industries Limited,2021-03-25,mainboard,175.43
+KALYANKJIL,Kalyan Jewellers India Limited,2021-03-26,mainboard,
+SURYODAY,Suryoday Small Finance Bank Limited,2021-03-26,mainboard,2.18
 NAZARA,Nazara Technologies Limited,2021-03-30,mainboard,103.77
+UFBL,Barbeque-Nation Hospitality Limited,2021-04-07,mainboard,5.11
+LODHA,Macrotech Developers Limited,2021-04-19,mainboard,3.05
+SHYAMMETL,Shyam Metalics and Energy Limited,2021-06-24,mainboard,
+SONACOMS,Sona BLW Precision Forgings Limited,2021-06-24,mainboard,3.46
 DODLA,Dodla Dairy Limited,2021-06-28,mainboard,84.88
+KIMS,Krishna Institute of Medical Sciences Limited,2021-06-28,mainboard,5.26
+IPL,India Pesticides Limited,2021-07-05,mainboard,42.95
 CLEAN,Clean Science and Technology Limited,2021-07-19,mainboard,156.37
 GRINFRA,G R Infraprojects Limited,2021-07-19,mainboard,168.58
 ETERNAL,ETERNAL LIMITED,2021-07-23,mainboard,51.79
 TATVA,Tatva Chintan Pharma Chem Limited,2021-07-29,mainboard,185.23
+ALIVUS,Glenmark Life Sciences Limited,2021-08-06,mainboard,36.97
+ROLEXRINGS,Rolex Rings Limited,2021-08-09,mainboard,
 DEVYANI,Devyani International Limited,2021-08-16,mainboard,95.27
+EXXARO,Exxaro Tiles Limited,2021-08-16,mainboard,17.67
+KRSNAA,Krsnaa Diagnostics Limited,2021-08-16,mainboard,49.83
+WINDLAS,Windlas Biotech Limited,2021-08-16,mainboard,24.40
+CARTRADE,CarTrade Tech Limited,2021-08-20,mainboard,35.45
+NUVOCO,Nuvoco Vistas Corporation Limited,2021-08-23,mainboard,4.23
+APTUS,Aptus Value Housing Finance India Limited,2021-08-24,mainboard,32.41
+CHEMPLASTS,Chemplast Sanmar Limited,2021-08-24,mainboard,
 ACUTAAS,Acutaas Chemicals Limited,2021-09-14,mainboard,86.64
+VIJAYA,Vijaya Diagnostic Centre Limited,2021-09-14,mainboard,13.07
+SANSERA,Sansera Engineering Limited,2021-09-24,mainboard,
+PARAS,Paras Defence and Space Technologies Limited,2021-10-01,mainboard,
+ABSLAMC,Aditya Birla Sun Life AMC Limited,2021-10-11,mainboard,
 NYKAA,FSN E-Commerce Ventures Limited,2021-11-10,mainboard,91.18
+FINOPB,FINO Payments Bank Limited,2021-11-12,mainboard,
+POLICYBZR,PB Fintech Limited,2021-11-15,mainboard,24.89
 SIGACHI,Sigachi Industries Limited,2021-11-15,mainboard,86.51
+SJS,S J S Enterprises Limited,2021-11-15,mainboard,1.42
+PAYTM,One 97 Communications Limited,2021-11-18,mainboard,
+SAPPHIRE,Sapphire Foods India Limited,2021-11-18,mainboard,
 LATENTVIEW,Latent View Analytics Limited,2021-11-23,mainboard,145.48
+TARSONS,Tarsons Products Limited,2021-11-26,mainboard,
+GOCOLORS,Go Fashion (India) Limited,2021-11-30,mainboard,
+STARHEALTH,Star Health and Allied Insurance Company Limited,2021-12-10,mainboard,1.03
+TEGA,Tega Industries Limited,2021-12-13,mainboard,
+ANANDRATHI,Anand Rathi Wealth Limited,2021-12-14,mainboard,
+RATEGAIN,RateGain Travel Technologies Limited,2021-12-17,mainboard,8.42
+SHRIRAMPPS,Shriram Properties Limited,2021-12-20,mainboard,1.85
 MAPMYINDIA,C.E. Info Systems Limited,2021-12-21,mainboard,196.36
+METROBRAND,Metro Brands Limited,2021-12-22,mainboard,8.49
 MEDPLUS,Medplus Health Services Limited,2021-12-23,mainboard,111.89
 DATAPATTNS,Data Patterns (India) Limited,2021-12-24,mainboard,190.86
+HPAL,HP Adhesives Limited,2021-12-27,mainboard,1.82
+SUPRIYA,Supriya Lifescience Limited,2021-12-28,mainboard,31.83
+CMSINFO,CMS Info Systems Limited,2021-12-31,mainboard,1.98
+AGSTRA,AGS Transact Technologies Limited,2022-01-31,mainboard,2.68
+AWL,Adani Wilmar Limited,2022-02-08,mainboard,0.11
+MANYAVAR,Vedant Fashions Limited,2022-02-16,mainboard,7.49
+UMAEXPORTS,UMA Exports Limited,2022-04-07,mainboard,2.81
+VERANDA,Veranda Learning Solutions Limited,2022-04-11,mainboard,2.02
+HARIOMPIPE,Hariom Pipe Industries Limited,2022-04-13,mainboard,
 CAMPUS,Campus Activewear Limited,2022-05-09,mainboard,152.04
+RAINBOW,Rainbow Childrens Medicare Limited,2022-05-10,mainboard,38.90
+LICI,Life Insurance Corporation of India,2022-05-17,mainboard,2.83
+PRUDENT,Prudent Corporate Advisory Services Limited,2022-05-20,mainboard,1.26
+DELHIVERY,Delhivery Limited,2022-05-24,mainboard,2.66
+VENUSPIPES,Venus Pipes and Tubes Limited,2022-05-24,mainboard,12.02
+PARADEEP,Paradeep Phosphates Limited,2022-05-27,mainboard,3.01
+ETHOSLTD,ETHOS Limited,2022-05-30,mainboard,1.06
+EMUDHRA,eMudhra Limited,2022-06-01,mainboard,4.05
+AETHER,Aether Industries Limited,2022-06-03,mainboard,17.57
 SYRMA,Syrma SGS Technology Limited,2022-08-26,mainboard,87.56
 DREAMFOLKS,Dreamfolks Services Limited,2022-09-06,mainboard,70.53
+TMB,Tamilnad Mercantile Bank Limited,2022-09-15,mainboard,1.62
 HARSHA,Harsha Engineers International Limited,2022-09-26,mainboard,178.26
 EMIL,Electronics Mart India Limited,2022-10-17,mainboard,62.28
+TRACXN,Tracxn Technologies Limited,2022-10-20,mainboard,1.66
+DCXINDIA,DCX Systems Limited,2022-11-11,mainboard,
+FUSION,Fusion Micro Finance Limited,2022-11-15,mainboard,8.59
 BIKAJI,Bikaji Foods International Limited,2022-11-16,mainboard,80.63
+MEDANTA,Global Health Limited,2022-11-16,mainboard,28.64
+ACI,Archean Chemical Industries Limited,2022-11-21,mainboard,
+FIVESTAR,FiveStar Business Finance Limited,2022-11-21,mainboard,1.77
 KAYNES,Kaynes Technology India Limited,2022-11-22,mainboard,98.47
+INOXGREEN,Inox Green Energy Services Limited,2022-11-23,mainboard,1.05
+RUSTOMJEE,Keystone Realtors Limited,2022-11-24,mainboard,3.84
+DHARMAJ,Dharmaj Crop Guard Limited,2022-12-08,mainboard,48.21
 UNIPARTS,Uniparts India Limited,2022-12-12,mainboard,67.14
+SULA,Sula Vineyards Limited,2022-12-22,mainboard,4.13
+AFSL,Abans Holdings Limited,2022-12-23,mainboard,4.10
+LANDMARK,Landmark Cars Limited,2022-12-23,mainboard,8.71
+KFINTECH,KFin Technologies Limited,2022-12-29,mainboard,4.17
+ELIN,Elin Electronics Limited,2022-12-30,mainboard,4.51
+RADIANTCMS,Radiant Cash Management Services Limited,2023-01-04,mainboard,1.01
+AERONEU,Sah Polymers Limited,2023-01-12,mainboard,2.40
+DIVGIITTS,Divgi TorqTransfer Systems Limited,2023-03-14,mainboard,7.83
+GSLSU,Global Surfaces Limited,2023-03-23,mainboard,8.95
+USK,Udayshivakumar Infra Limited,2023-04-03,mainboard,40.47
+AVALON,Avalon Technologies Limited,2023-04-18,mainboard,3.57
+MANKIND,Mankind Pharma Limited,2023-05-09,mainboard,49.16
 IKIO,IKIO Technologies Limited,2023-06-16,mainboard,163.58
+HMAAGRO,HMA Agro Industries Limited,2023-07-04,mainboard,
 IDEAFORGE,Ideaforge Technology Limited,2023-07-07,mainboard,125.81
 CYIENTDLM,Cyient DLM Limited,2023-07-10,mainboard,90.44
 SENCO,Senco Gold Limited,2023-07-14,mainboard,180.94
@@ -44,6 +131,8 @@ NETWEB,Netweb Technologies India Limited,2023-07-27,mainboard,228.91
 YATHARTH,Yatharth Hospital & Trauma Care Services Limited,2023-08-07,mainboard,85.1
 SBFC,SBFC Finance Limited,2023-08-16,mainboard,192.89
 CONCORDBIO,Concord Biotech Limited,2023-08-18,mainboard,67.67
+TVSSCS,TVS Supply Chain Solutions Limited,2023-08-23,mainboard,1.35
+PYRAMID,Pyramid Technoplast Limited,2023-08-29,mainboard,9.94
 AEROFLEX,Aeroflex Industries Limited,2023-08-31,mainboard,194.73
 VPRPL,Vishnu Prakash R Punglia Limited,2023-09-05,mainboard,171.69
 RATNAVEER,Ratnaveer Precision Engineering Limited,2023-09-11,mainboard,133.05
@@ -51,10 +140,24 @@ RISHABH,Rishabh Instruments Limited,2023-09-11,mainboard,72.54
 JLHL,Jupiter Life Line Hospitals Limited,2023-09-18,mainboard,187.32
 RRKABEL,R R Kabel Limited,2023-09-20,mainboard,52.26
 EMSLIMITED,EMS Limited,2023-09-21,mainboard,153.02
+SAMHI,SAMHI Hotels Limited,2023-09-22,mainboard,8.82
+ZAGGLE,Zaggle Prepaid Ocean Services Limited,2023-09-22,mainboard,16.73
+KALAMANDIR,Sai Silks (Kalamandir) Limited,2023-09-27,mainboard,12.35
+SIGNATURE,Signatureglobal (India) Limited,2023-09-27,mainboard,12.71
+YATRA,Yatra Online Limited,2023-09-28,mainboard,2.05
 JSWINFRA,JSW Infrastructure Limited,2023-10-03,mainboard,57.09
+MVGJL,Manoj Vaibhav Gems N Jewellers Limited,2023-10-03,mainboard,1.06
+UDS,Updater Services Limited,2023-10-04,mainboard,4.48
+VALIANTLAB,Valiant Laboratories Limited,2023-10-06,mainboard,20.83
+PLAZACABLE,Plaza Wires Limited,2023-10-12,mainboard,42.84
+IRMENERGY,IRM ENERGY LIMITED,2023-10-26,mainboard,44.73
+BLUEJET,Blue Jet Healthcare Limited,2023-11-01,mainboard,13.72
 CELLO,Cello World Limited,2023-11-06,mainboard,108.57
+HONASA,Honasa Consumer Limited,2023-11-07,mainboard,11.50
 ESAFSFB,ESAF Small Finance Bank Limited,2023-11-10,mainboard,173.52
 ASKAUTOLTD,ASK Automotive Limited,2023-11-15,mainboard,142.41
+IREDA,Indian Renewable Energy Development Agency Limited,2023-11-29,mainboard,
+FEDFINA,Fedbank Financial Services Limited,2023-11-30,mainboard,3.51
 GANDHAR,Gandhar Oil Refinery (India) Limited,2023-11-30,mainboard,129.0
 TATATECH,Tata Technologies Limited,2023-11-30,mainboard,203.41
 FLAIR,Flair Writing Industries Limited,2023-12-01,mainboard,115.6
@@ -62,26 +165,45 @@ DOMS,DOMS Industries Limited,2023-12-20,mainboard,115.97
 INDIASHLTR,India Shelter Finance Corporation Limited,2023-12-20,mainboard,89.7
 INOXINDIA,INOX India Limited,2023-12-21,mainboard,147.8
 MOTISONS,Motisons Jewellers Limited,2023-12-26,mainboard,157.4
-MUFTI,Credo Brands Marketing Limited,2023-12-27,mainboard,104.95
+MUTHOOTMF,Muthoot Microfin Limited,2023-12-26,mainboard,17.47
+SURAJEST,Suraj Estate Developers Limited,2023-12-26,mainboard,24.31
 HAPPYFORGE,Happy Forgings Limited,2023-12-27,mainboard,220.48
+MUFTI,Credo Brands Marketing Limited,2023-12-27,mainboard,104.95
+RBZJEWEL,RBZ Jewellers Limited,2023-12-27,mainboard,13.43
 AZAD,Azad Engineering Limited,2023-12-28,mainboard,179.66
 INNOVACAP,Innova Captab Limited,2023-12-29,mainboard,116.73
+JYOTICNC,Jyoti CNC Automation Limited,2024-01-16,mainboard,44.13
+MEDIASSIST,Medi Assist Healthcare Services Limited,2024-01-23,mainboard,40.14
+EPACK,EPACK Durable Limited,2024-01-30,mainboard,25.50
 NOVAAGRI,Nova Agritech Limited,2024-01-31,mainboard,79.31
 BLSE,BLS E-Services Limited,2024-02-06,mainboard,123.3
 PARKHOTELS,Apeejay Surrendra Park Hotels Limited,2024-02-12,mainboard,75.14
+CAPITALSFB,Capital Small Finance Bank Limited,2024-02-14,mainboard,6.64
+JSFB,Jana Small Finance Bank Limited,2024-02-14,mainboard,38.75
 RPTECH,Rashi Peripherals Limited,2024-02-14,mainboard,143.66
+ENTERO,Entero Healthcare Solutions Limited,2024-02-16,mainboard,2.28
 VSTL,Vibhor Steel Tubes Limited,2024-02-20,mainboard,178.73
+JUNIPER,Juniper Hotels Limited,2024-02-28,mainboard,2.96
+GPTHEALTH,GPT Healthcare Limited,2024-02-29,mainboard,17.30
 EXICOM,Exicom Tele-Systems Limited,2024-03-05,mainboard,121.8
 PLATIND,Platinum Industries Limited,2024-03-05,mainboard,151.0
 MUKKA,Mukka Proteins Limited,2024-03-07,mainboard,189.28
+RKSWAMY,R K Swamy Limited,2024-03-12,mainboard,20.58
+JGCHEM,J G Chemicals Limited,2024-03-13,mainboard,32.09
+GOPAL,Gopal Snacks Limited,2024-03-14,mainboard,17.50
+PVSL,Popular Vehicles and Services Limited,2024-03-19,mainboard,1.97
+KRYSTAL,Krystal Integrated Services Limited,2024-03-21,mainboard,7.33
 SRM,SRM Contractors Limited,2024-04-03,mainboard,59.59
+BHARTIHEXA,Bharti Hexacom Limited,2024-04-12,mainboard,48.57
 JNKINDIA,JNK India Limited,2024-04-30,mainboard,75.72
 INDGN,Indegene Limited,2024-05-13,mainboard,197.55
 AADHARHFC,Aadhar Housing Finance Limited,2024-05-15,mainboard,72.78
 TBOTEK,TBO Tek Limited,2024-05-15,mainboard,125.51
+GODIGIT,Go Digit General Insurance Limited,2024-05-23,mainboard,12.56
 AWFIS,Awfis Space Solutions Limited,2024-05-30,mainboard,116.95
 KRONOX,Kronox Lab Sciences Limited,2024-06-10,mainboard,89.03
 IXIGO,Le Travenues Technology Limited,2024-06-18,mainboard,106.73
+AFIL,Akme Fintrade (India) Limited,2024-06-26,mainboard,28.12
 DEEDEV,DEE Development Engineers Limited,2024-06-26,mainboard,201.91
 STANLEY,Stanley Lifestyles Limited,2024-06-28,mainboard,222.1
 ABDL,Allied Blenders and Distillers Limited,2024-07-02,mainboard,50.37
@@ -90,30 +212,55 @@ BANSALWIRE,Bansal Wire Industries Limited,2024-07-10,mainboard,146.05
 EMCURE,Emcure Pharmaceuticals Limited,2024-07-10,mainboard,195.83
 SANSTAR,Sanstar Limited,2024-07-26,mainboard,145.68
 AKUMS,Akums Drugs and Pharmaceuticals Limited,2024-08-06,mainboard,90.09
+CEIGALL,Ceigall India Limited,2024-08-08,mainboard,31.50
+OLAELEC,Ola Electric Mobility Limited,2024-08-09,mainboard,5.31
+FIRSTCRY,Brainbees Solutions Limited,2024-08-13,mainboard,19.30
 UNIECOM,Unicommerce Esolutions Limited,2024-08-13,mainboard,138.75
 SSDL,Saraswati Saree Depot Limited,2024-08-20,mainboard,64.12
 INTERARCH,Interarch Building Solutions Limited,2024-08-26,mainboard,205.41
 ORIENTTECH,Orient Technologies Limited,2024-08-28,mainboard,189.9
 PREMIERENE,Premier Energies Limited,2024-09-03,mainboard,216.67
 ECOSMOBLTY,Ecos (India) Mobility & Hospitality Limited,2024-09-04,mainboard,136.85
+STYLEBAAZA,Baazar Style Retail Limited,2024-09-06,mainboard,
 GALAPREC,Gala Precision Engineering Limited,2024-09-09,mainboard,232.54
+BALAJEE,Shree Tirupati Balajee Agro Trading Company Limited,2024-09-12,mainboard,
 BAJAJHFL,Bajaj Housing Finance Limited,2024-09-16,mainboard,209.36
+KROSS,Kross Limited,2024-09-16,mainboard,23.32
+TOLINS,Tolins Tyres Limited,2024-09-16,mainboard,25.42
 PNGJL,P N Gadgil Jewellers Limited,2024-09-17,mainboard,136.85
 ARKADE,Arkade Developers Limited,2024-09-24,mainboard,163.16
 NORTHARC,Northern Arc Capital Limited,2024-09-24,mainboard,240.79
+WCIL,Western Carriers (India) Limited,2024-09-24,mainboard,27.99
 MANBA,Manba Finance Limited,2024-09-30,mainboard,148.55
 KRN,KRN Heat Exchanger and Refrigeration Limited,2024-10-03,mainboard,253.04
 DIFFNKG,Diffusion Engineers Limited,2024-10-04,mainboard,95.74
+GARUDA,Garuda Construction and Engineering Limited,2024-10-15,mainboard,1.24
+HYUNDAI,Hyundai Motor India Limited,2024-10-22,mainboard,6.97
+DBEIL,Deepak Builders & Engineers India Limited,2024-10-28,mainboard,13.91
 WAAREEENER,Waaree Energies Limited,2024-10-28,mainboard,208.63
+GODAVARIB,Godavari Biorefineries Limited,2024-10-30,mainboard,2.76
+AFCONS,Afcons Infrastructure Limited,2024-11-04,mainboard,3.79
+SAGILITY,Sagility India Limited,2024-11-12,mainboard,3.52
+ACMESOLAR,ACME Solar Holdings Limited,2024-11-13,mainboard,3.54
+SWIGGY,Swiggy Limited,2024-11-13,mainboard,6.02
+NIVABUPA,Niva Bupa Health Insurance Company Limited,2024-11-14,mainboard,2.06
+BLACKBUCK,Zinka Logistics Solutions Limited,2024-11-22,mainboard,2.76
+NTPCGREEN,NTPC Green Energy Limited,2024-11-27,mainboard,3.32
 EIEL,Enviro Infra Engineers Limited,2024-11-29,mainboard,157.05
+SURAKSHA,Suraksha Diagnostic Limited,2024-12-06,mainboard,1.74
 MOBIKWIK,One Mobikwik Systems Limited,2024-12-18,mainboard,119.5
+SAILIFE,Sai Life Sciences Limited,2024-12-18,mainboard,30.93
 VMM,Vishal Mega Mart Limited,2024-12-18,mainboard,80.75
 IKS,Inventurus Knowledge Solutions Limited,2024-12-19,mainboard,80.64
+IGIL,International Gemmological Institute (India) Limited,2024-12-20,mainboard,
+CEWATER,Concord Enviro Systems Limited,2024-12-27,mainboard,17.32
 DAMCAPITAL,Dam Capital Advisors Limited,2024-12-27,mainboard,166.33
 MAMATA,Mamata Machinery Limited,2024-12-27,mainboard,235.88
 SANATHAN,Sanathan Textiles Limited,2024-12-27,mainboard,75.62
 TRANSRAILL,Transrail Lighting Limited,2024-12-27,mainboard,201.06
+CARRARO,Carraro India Limited,2024-12-30,mainboard,2.21
 SENORES,Senores Pharmaceuticals Limited,2024-12-30,mainboard,94.66
+VENTIVE,Ventive Hospitality Limited,2024-12-30,mainboard,9.08
 UNIMECH,Unimech Aerospace and Manufacturing Limited,2024-12-31,mainboard,317.63
 INDOFARM,Indo Farm Equipment Limited,2025-01-07,mainboard,242.4
 SETL,Standard Engineering Technology Limited,2025-01-13,mainboard,331.6
@@ -121,94 +268,237 @@ QUADFUTURE,Quadrant Future Tek Limited,2025-01-14,mainboard,132.54
 LAXMIDENTL,Laxmi Dental Limited,2025-01-20,mainboard,110.38
 STALLION,Stallion India Fluorochemicals Limited,2025-01-23,mainboard,172.93
 DENTA,Denta Water and Infra Solutions Limited,2025-01-29,mainboard,236.94
+AGARWALEYE,Dr. Agarwal's Health Care Limited,2025-02-04,mainboard,4.64
+AJAXENGG,Ajax Engineering Limited,2025-02-17,mainboard,14.41
+HEXT,Hexaware Technologies Limited,2025-02-19,mainboard,9.09
+QPOWER,Quality Power Electrical Equipments Limited,2025-02-24,mainboard,1.03
+ATHERENERG,Ather Energy Limited,2025-05-06,mainboard,1.70
 BORANA,Borana Weaves Limited,2025-05-27,mainboard,87.21
 BELRISE,Belrise Industries Limited,2025-05-28,mainboard,108.35
+AEGISVOPAK,Aegis Vopak Terminals Limited,2025-06-02,mainboard,3.30
+THELEELA,Schloss Bangalore Limited,2025-06-02,mainboard,7.46
 PROSTARM,Prostarm Info Systems Limited,2025-06-03,mainboard,104.49
 SCODATUBES,Scoda Tubes Limited,2025-06-04,mainboard,69.51
 OSWALPUMPS,Oswal Pumps Limited,2025-06-20,mainboard,88.08
+ARIS,Arisinfra Solutions Limited,2025-06-25,mainboard,1.42
 ELLEN,Ellenbarrie Industrial Gases Limited,2025-07-01,mainboard,64.23
 GLOBECIVIL,Globe Civil Projects Limited,2025-07-01,mainboard,99.76
+KALPATARU,Kalpataru Limited,2025-07-01,mainboard,3.12
 HDBFS,HDB Financial Services Limited,2025-07-02,mainboard,55.47
 SAMBHV,Sambhv Steel Tubes Limited,2025-07-02,mainboard,62.32
+IGCL,Indogulf Cropsciences Limited,2025-07-03,mainboard,33.26
 CRIZAC,Crizac Limited,2025-07-09,mainboard,134.35
+TRAVELFOOD,Travel Food Services Limited,2025-07-14,mainboard,7.70
+SMARTWORKS,Smartworks Coworking Spaces Limited,2025-07-17,mainboard,24.41
 ANTHEM,Anthem Biosciences Limited,2025-07-21,mainboard,182.65
 EBGNG,GNG Electronics Limited,2025-07-30,mainboard,266.21
+INDIQUBE,Indiqube Spaces Limited,2025-07-30,mainboard,14.35
+BRIGHOTEL,Brigade Hotel Ventures Limited,2025-07-31,mainboard,5.42
 SHANTIGOLD,Shanti Gold International Limited,2025-08-01,mainboard,117.33
 CPPLUS,Aditya Infotech Limited,2025-08-05,mainboard,133.21
+LAXMIINDIA,Laxmi India Finance Limited,2025-08-05,mainboard,1.30
 LOTUSDEV,Sri Lotus Developers and Realty Limited,2025-08-06,mainboard,163.9
+MBEL,M&B Engineering Limited,2025-08-06,mainboard,36.72
 HILINFRA,Highway Infrastructure Limited,2025-08-12,mainboard,420.57
+ALLTIME,All Time Plastics Limited,2025-08-14,mainboard,10.15
+JSWCEMENT,JSW Cement Limited,2025-08-14,mainboard,15.80
+BLUESTONE,BlueStone Jewellery and Lifestyle Limited,2025-08-19,mainboard,4.28
 REGAAL,Regaal Resources Limited,2025-08-20,mainboard,190.97
 GEMAROMA,Gem Aromatics Limited,2025-08-26,mainboard,55.28
 PATELRMART,Patel Retail Limited,2025-08-26,mainboard,272.43
 SHREEJISPG,Shreeji Shipping Global Limited,2025-08-26,mainboard,110.41
 VIKRAMSOLR,Vikram Solar Limited,2025-08-26,mainboard,142.79
+MEIL,Mangal Electrical Industries Limited,2025-08-28,mainboard,10.54
+AHCL,Anlon Healthcare Limited,2025-09-03,mainboard,1.07
+VIKRAN,Vikran Engineering Limited,2025-09-03,mainboard,19.45
+AMANTA,Amanta Healthcare Limited,2025-09-09,mainboard,35.86
+DEVX,Dev Accelerator Limited,2025-09-17,mainboard,20.30
 SHRINGARMS,Shringar House of Mangalsutra Limited,2025-09-17,mainboard,101.41
 URBANCO,Urban Company Limited,2025-09-17,mainboard,140.2
+EUROPRATIK,Euro Pratik Sales Limited,2025-09-23,mainboard,1.05
 VMSTMT,VMS TMT Limited,2025-09-24,mainboard,120.8
+IVALUE,Ivalue Infosolutions Limited,2025-09-25,mainboard,3.18
 GKENERGY,GK Energy Limited,2025-09-26,mainboard,186.29
+SAATVIKGL,Saatvik Green Energy Limited,2025-09-26,mainboard,10.84
 ATLANTAELE,Atlanta Electricals Limited,2025-09-29,mainboard,194.92
-STYL,Seshaasai Technologies Limited,2025-09-30,mainboard,189.63
+GANESHCP,Ganesh Consumer Products Limited,2025-09-29,mainboard,4.18
+ARSSBL,Anand Rathi Share and Stock Brokers Limited,2025-09-30,mainboard,43.80
+JARO,Jaro Institute of Technology Management and Research Limited,2025-09-30,mainboard,35.35
 SOLARWORLD,Solarworld Energy Solutions Limited,2025-09-30,mainboard,70.43
+STYL,Seshaasai Technologies Limited,2025-09-30,mainboard,189.63
+BMWVENTLTD,BMW Ventures Limited,2025-10-01,mainboard,3.09
+EPACKPEB,Epack Prefab Technologies Limited,2025-10-01,mainboard,5.10
+JAINREC,Jain Resource Recycling Limited,2025-10-01,mainboard,25.29
+JKIPL,Jinkushal Industries Limited,2025-10-03,mainboard,35.66
 TRUALT,TruAlt Bioenergy Limited,2025-10-03,mainboard,159.22
+PACEDIGITK,Pace Digitek Limited,2025-10-06,mainboard,1.60
+FABTECH,Fabtech Technologies Limited,2025-10-07,mainboard,2.02
+GLOTTIS,Glottis Limited,2025-10-07,mainboard,1.87
+ADVANCE,Advance Agrolife Limited,2025-10-08,mainboard,27.31
+OMFREIGHT,Om Freight Forwarders Limited,2025-10-08,mainboard,3.97
+WEWORK,WeWork India Management Limited,2025-10-10,mainboard,1.79
+TATACAP,Tata Capital Limited,2025-10-13,mainboard,3.42
 LGEINDIA,LG Electronics India Limited,2025-10-14,mainboard,166.51
+CRAMC,Canara Robeco Asset Management Company Limited,2025-10-16,mainboard,25.92
 RUBICON,Rubicon Research Limited,2025-10-16,mainboard,130.26
+CANHLIFE,Canara HSBC Life Insurance Company Limited,2025-10-17,mainboard,7.05
 MIDWESTLTD,Midwest Limited,2025-10-24,mainboard,139.87
 ORKLAINDIA,Orkla India Limited,2025-11-06,mainboard,117.63
 STUDDS,Studds Accessories Limited,2025-11-07,mainboard,159.99
+LENSKART,Lenskart Solutions Limited,2025-11-10,mainboard,40.35
+GROWW,Billionbrains Garage Ventures Limited,2025-11-12,mainboard,22.02
+PINELABS,Pine Labs Limited,2025-11-14,mainboard,4.00
+EMMVEE,Emmvee Photovoltaic Power Limited,2025-11-18,mainboard,1.26
+PWL,Physicswallah Limited,2025-11-18,mainboard,2.70
 TENNIND,Tenneco Clean Air India Limited,2025-11-19,mainboard,166.42
+UTLSOLAR,Fujiyama Power Systems Limited,2025-11-20,mainboard,5.15
 CAPILLARY,Capillary Technologies India Limited,2025-11-21,mainboard,57.27
+EXCELSOFT,Excelsoft Technologies Limited,2025-11-26,mainboard,47.55
 SUDEEPPHRM,Sudeep Pharma Limited,2025-11-28,mainboard,213.08
 AEQUS,Aequs Limited,2025-12-10,mainboard,120.92
 MEESHO,Meesho Limited,2025-12-10,mainboard,120.18
+VIDYAWIRES,Vidya Wires Limited,2025-12-10,mainboard,5.12
 CORONA,CORONA Remedies Limited,2025-12-15,mainboard,278.52
+WAKEFIT,Wakefit Innovations Limited,2025-12-15,mainboard,3.04
+NEPHROPLUS,Nephrocare Health Services Limited,2025-12-17,mainboard,27.47
+PARKHOSPS,Park Medi World Limited,2025-12-17,mainboard,11.48
 ICICIAMC,ICICI Prudential Asset Management Company Limited,2025-12-19,mainboard,123.87
+KSHINTL,KSH International Limited,2025-12-23,mainboard,1.06
+GKSL,Gujarat Kidney and Super Speciality Limited,2025-12-30,mainboard,1.06
 BHARATCOAL,Bharat Coking Coal Limited,2026-01-19,mainboard,310.81
+AMAGI,Amagi Media Labs Limited,2026-01-21,mainboard,33.77
+SHADOWFAX,Shadowfax Technologies Limited,2026-01-28,mainboard,3.81
+AYE,Aye Finance Limited,2026-02-16,mainboard,1.50
+FRACTAL,Fractal Analytics Limited,2026-02-16,mainboard,4.18
+GAUDIUMIVF,Gaudium IVF and Women Health Limited,2026-02-27,mainboard,1.62
+CLEANMAX,Clean Max Enviro Energy Solutions Limited,2026-03-02,mainboard,2.83
+SRTL,Shree Ram Twistex Limited,2026-03-02,mainboard,3.94
+PNGSREVA,PNGS Reva Diamond Jewellery Limited,2026-03-04,mainboard,1.04
+OMNI,Omnitech Engineering Limited,2026-03-05,mainboard,2.86
+SEDEMAC,Sedemac Mechatronics Limited,2026-03-11,mainboard,8.46
+RSL,Rajputana Stainless Limited,2026-03-19,mainboard,2.51
+INNOVISION,Innovision Limited,2026-03-23,mainboard,13.75
+GSPCROP,GSP Crop Science Limited,2026-03-24,mainboard,2.66
+CMPDI,Central Mine Planning & Design Institute Limited,2026-03-30,mainboard,3.48
+AEROPLANE,Amir Chand Jagdish Kumar (Exports) Limited,2026-04-02,mainboard,1.11
+POWERICA,Powerica Limited,2026-04-02,mainboard,4.50
+SAIPARENT,Sai Parenteral's Limited,2026-04-02,mainboard,1.71
+OMPOWER,Om Power Transmission Limited,2026-04-17,mainboard,3.65
+KISSHT,Onemi Technology Solutions Limited,2026-05-08,mainboard,24.87
 CMRGREEN,CMR Green Technologies Limited,2026-06-10,mainboard,270.46
+HEXAGON,Hexagon Nutrition Limited,2026-06-12,mainboard,19.77
+TURTLEMINT,Turtlemint Fintech Solutions Limited,2026-06-29,mainboard,1.59
+CORDELIA,Waterways Leisure Tourism Limited,2026-07-01,mainboard,1.01
 RAMBHAJO,Advit Jewels Limited,2026-07-01,mainboard,174.98
+CSM,CSM Technologies Limited,2026-07-02,mainboard,1.02
+AASTHA,Aastha Spintex Limited,2026-07-06,mainboard,3.30
 KNACK,Knack Packaging Limited,2026-07-08,mainboard,154.34
 KUSUMGAR,Kusumgar Limited,2026-07-15,mainboard,284.1
 LASERPOWER,Laser Power & Infra Limited,2026-07-16,mainboard,92.25
+ALPINETEX,Alpine Texworld Limited,2026-07-21,mainboard,1.09
 SBIFUNDS,SBI Funds Management Limited,2026-07-21,mainboard,140.11
 CMLL,Caliber Mining and Logistics Limited,2026-07-24,mainboard,240.71
 INDOMIM,INDO-MIM Limited,2026-07-30,mainboard,204.34
+LCL,Lohia Corp Limited,2026-07-30,mainboard,9.11
+XTRANET,Xtranet Technologies Limited,2026-07-30,mainboard,7.13
+MANIPALHOS,Manipal Health Enterprises Limited,2026-08-05,mainboard,8.25
+JNPR,Juniper Green Energy Limited,2026-08-06,mainboard,24.94
 MVELECTRO,MV Electrosystems Limited,2026-08-06,mainboard,90.47
 ARDEE,Ardee Industries Limited,2026-08-12,mainboard,197.77
-MOLBIO,Molbio Diagnostics Limited,2026-08-17,mainboard,186.39
+LEAPIND,Leap India Limited,2026-08-14,mainboard,16.84
+TECHNOCRAF,Technocraft Ventures Limited,2026-08-14,mainboard,42.26
 DHOOTTRANS,Dhoot Transmission Limited,2026-08-17,mainboard,212.92
+MOLBIO,Molbio Diagnostics Limited,2026-08-17,mainboard,186.39
 MILKYMIST,Milky Mist Dairy Food Limited,2026-08-18,mainboard,155.83
-SHIPROCKET,Shiprocket Limited,2026-08-19,mainboard,122.8
 BLEL,Behari Lal Engineering Limited,2026-08-19,mainboard,165.33
+SHIPROCKET,Shiprocket Limited,2026-08-19,mainboard,122.8
+HORIZONIND,Horizon Industrial Parks Limited,2026-08-24,mainboard,1.85
 LALITHAA,Lalithaa Jewellery Mart Limited,2026-08-24,mainboard,145.38
+SHANKESH,Shankesh Jewellers Limited,2026-08-25,mainboard,1.32
 SUNSHINE,Sunshine Pictures Limited,2026-08-25,mainboard,123.52
+GAJA,Gaja Alternative Asset Management Limited,2026-08-26,mainboard,43.58
 TEMPSENS,Tempsens Instruments (India) Limited,2026-08-28,mainboard,302.88
 AUGMONT,Augmont Enterprises Limited,2026-08-31,mainboard,226.96
 HTEL,Hy-Tech Engineers Limited,2026-09-01,mainboard,255.77
 SKYWAYS,Skyways Air Services Limited,2026-09-01,mainboard,139.69
 SYMBIOTEC,Symbiotec Pharmalab Limited,2026-09-01,mainboard,172.03
+ANNU,Annu Projects Limited,2026-09-02,mainboard,1.72
 LUMINO,Lumino Industries Limited,2026-09-03,mainboard,221.43
 ESDS,ESDS Software Solution Limited,2026-09-04,mainboard,261.51
+PRIORITY,Priority Jewels Limited,2026-09-04,mainboard,39.87
+PERNIASPOP,Purple Style Labs Limited,2026-09-07,mainboard,1.43
+DEEPA,Deepa Jewellers Limited,2026-09-08,mainboard,37.00
+MOMSBELIEF,Rays of Belief Limited,2026-09-08,mainboard,9.06
 PRANAV,Pranav Constructions Limited,2026-09-15,mainboard,258.71
 GLASSWALL,Glass Wall Systems (India) Limited,2026-09-16,mainboard,167.93
 KANOHAR,Kanohar Electricals Limited,2026-09-16,mainboard,215.37
+PRASOLCHEM,Prasol Chemicals Limited,2026-09-16,mainboard,7.22
 ARCIL,Asset Reconstruction Company (India) Limited,2026-09-17,mainboard,52.65
-LCCPROJECT,LCC Projects Limited,2026-09-17,mainboard,78.69
 KARAMTARA,Karamtara Engineering Limited,2026-09-17,mainboard,159.59
+LCCPROJECT,LCC Projects Limited,2026-09-17,mainboard,78.69
+MPIMANIPAL,Manipal Payment and Identity Solutions Limited,2026-09-17,mainboard,1.26
 RENTOMOJO,Rentomojo Limited,2026-09-17,mainboard,177.29
+STEAMHOUSE,Steamhouse India Limited,2026-09-17,mainboard,43.91
+VEEGALAND,Veegaland Developers Limited,2026-09-18,mainboard,17.76
+MANIKA,Manika Plastech Limited,2026-09-21,mainboard,10.94
+HEROMOTORS,Hero Motors Limited,2026-09-23,mainboard,1.49
 JSIPL,Jindal Supreme (India) Limited,2026-09-23,mainboard,126.41
 SSRETAIL,SS Retail Limited,2026-09-23,mainboard,203.61
+SONA,Sonaselection India Limited,2026-09-24,mainboard,1.16
+VARMORA,Varmora Granito Limited,2026-09-29,mainboard,3.16
 ADROITIND,Adroit Industries (India) Limited,2026-09-30,mainboard,195.04
+ARMEE,ArMee Infotech Limited,2026-09-30,mainboard,2.99
+ELEVATE,Elevate Campuses Limited,2026-09-30,mainboard,2.52
+SWASTIKAIN,Swastika Infra Limited,2026-09-30,mainboard,3.22
+AONESTEELS,A-One Steels India Limited,2026-10-01,mainboard,7.30
 MONEYVIEW,Moneyview Limited,2026-10-01,mainboard,227.45
+ACEVECTOR,AceVector Limited,2026-10-05,mainboard,3.38
+GERMAN,German Green Steel and Power Limited,2026-10-05,mainboard,20.93
 ORIENTCABL,Orient Cables (India) Limited,2026-10-05,mainboard,182.76
+RUNWALENTR,Runwal Enterprises Limited,2026-10-05,mainboard,3.89
+SHAHINVEST,Shah Investor's Home Limited,2026-10-06,mainboard,28.05
 SRIT,SRIT India Limited,2026-10-06,mainboard,91.84
+NITYAS,Nityas Gems and Jewellery Limited,2026-10-08,mainboard,1.06
+VNL,Vishal Nirmiti Limited,2026-10-08,mainboard,1.27
 HDFIRE,HD Fire Protect Limited,2026-10-21,mainboard,256.65
+FUSIONCX,Fusion CX Limited,2026-10-22,mainboard,4.01
 BONFIG,Bonfiglioli Transmissions Limited,2026-10-23,mainboard,120.78
+SMT,Sahajanand Medical Technologies Limited,2026-10-23,mainboard,34.70
 TONBO,Tonbo Imaging India Limited,2026-10-23,mainboard,293.56
+ZETWERK,Zetwerk Manufacturing Businesses Limited,2026-10-23,mainboard,4.73
 JPL,Jio Platforms Limited,2026-10-28,mainboard,70.55
+PARASHLTH,Paras Healthcare Limited,2026-10-28,mainboard,3.09
+EDELALTS,EAAA India Alternatives Limited,2026-11-02,mainboard,13.13
 BLSPOLY,BLS Polymers Limited,2026-11-03,mainboard,200.25
+SFCTECH,SFC Environmental Technologies Limited,2026-11-03,mainboard,18.81
+MKJEWELS,M. K. Sons Fine Jewels Limited,2026-11-04,mainboard,
+BCSSL,Bombay Coated and Special Steels Limited,2026-11-05,mainboard,35.50
+CRYSTALCP,Crystal Crop Protection Limited,2026-11-26,mainboard,15.47
+MAHACOAL,Mahanadi Coalfields Limited,2026-11-27,mainboard,4.95
+FOODLINK,Foodlink F&B Holdings (India) Limited,2026-12-03,mainboard,1.78
 MATANGI,Matangi Rubber Limited,2026-12-08,mainboard,166.19
 MONOMARK,Monomark Engineering (India) Limited,2026-12-09,mainboard,133.27
+SWARA,Swara Baby Products Limited,2026-12-09,mainboard,1.60
 ENCUBE,Encube Ethicals Limited,2026-12-10,mainboard,226.36
+INTEGRIS,Integris Medtech Limited,2026-12-11,mainboard,1.53
+TMCINDIA,TMC Transformers (India) Limited,2026-12-11,mainboard,1.88
+TRAVELPLUS,Travelstack Tech Limited,2026-12-11,mainboard,1.42
+GUJVICTORY,Gujarat Victory Forgings Limited,2026-12-14,mainboard,1.45
 MEHTAHITEC,Mehta Hitech Industries Limited,2026-12-15,mainboard,65.14
+MILEGEARS,Milestone Gears Limited,2026-12-15,mainboard,2.72
+INCRDFIN,InCred Holdings Limited,2026-12-16,mainboard,13.05
+VERITASFIN,Veritas Finance Limited,2026-12-16,mainboard,3.07
+FIBE,Social Worth Technologies Limited,2026-12-17,mainboard,7.37
 LALBABA,Lalbaba Engineering Limited,2026-12-17,mainboard,141.11
 ATOMBERG,Atomberg Technologies Limited,2026-12-18,mainboard,143.61
+PRISMOYO,Oravel Stays Limited,2026-12-18,mainboard,1.58
+SILLVERTON,Sillverton Industries Limited,2026-12-23,mainboard,3.23
+SVATANTRA,Svatantra Microfin Limited,2026-12-23,mainboard,5.06
+APPLCONTNR,APPL Containers Limited,2026-12-24,mainboard,12.43
 CARLINDIA,Carlsberg India Limited,2026-12-24,mainboard,178.0
+HOTELPOLO,Hotel Polo Towers Limited,2026-12-24,mainboard,2.14
+UJINPHARMA,Ujin Pharma Limited,2026-12-24,mainboard,14.38
+ANJALILAB,Anjali Labtech Limited,2026-12-28,mainboard,226.58
+KBUILD,Krishna Buildspace Limited,2026-12-30,mainboard,1.90
+SDE,Sagar Defence Engineering Limited,2026-12-30,mainboard,1.40
+SUPREET,Supreet Chemicals Limited,2026-12-30,mainboard,27.38

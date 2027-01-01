@@ -105,15 +105,15 @@ function signalKey(symbol) {
 }
 
 function signalsTable(signals, status) {
-  var headings = ["S", "STATE", "SYMBOL", "COMPANY", "DAY", "WINDOW", "LISTING HIGH",
+  var headings = ["S", "STATE", "SYMBOL", "COMPANY", "QIB", "DAY", "WINDOW", "LISTING HIGH",
     "BELOW HIGH", "BUY RANGE", "STOP", "ENTRY", "+25%", "+50%"];
-  var result = table(headings, [4, 6, 7, 8, 9, 10, 11, 12]);
+  var result = table(headings, [4, 5, 7, 8, 9, 10, 11, 12, 13]);
   var body = result.tBodies[0];
   signals.forEach(function (signal) {
     var row = body.insertRow();
     var key = signalKey(signal.symbol);
     [[signal.strategy, ""], [signal.state, "wrap " + signal.tone], [signal.symbol, "white"],
-      [signal.name, "wrap"], [signal.day, "num"],
+      [signal.name, "wrap"], [signal.qib || null, "num"], [signal.day, "num"],
       // "|| null": an older backend does not send these
       [signal.window || null, "wrap " + (signal.window_tone || "")], [signal.high, "num"],
       [signal.below || null, "num"], [signal.buy, "num"], [signal.stop, "num"], [signal.entry, "num white"],
@@ -690,7 +690,7 @@ function setupsView(hold) {
 
   var columns = [["SYMBOL", false, symbolCell], ["STATUS", false, statusCell],
     gain("P&L RS", "pnl"), gain("P&L %", "pnl_pct"), text("COMPANY", "name", "wrap"),
-    text("MARK", "origin", "white"), number("DAY", "day"),
+    number("QIB", "qib"), text("MARK", "origin", "white"), number("DAY", "day"),
     ["WINDOW", false, function (row) { return cell(row.window, "wrap " + row.window_tone); }],
     text("FIRST CHART", "chart"), number("BOUGHT", "bought"), number("BUY", "buy"),
     number("SHARES", "shares"), number("AMOUNT", "amount"), number("FIRST STOP", "stop"),
@@ -723,7 +723,7 @@ function portfolioView(hold) {
   box.appendChild(totals);
 
   var columns = [["SYMBOL", false, symbolCell], ["STATUS", false, statusCell],
-    gain("P&L RS", "pnl"), gain("P&L %", "pnl_pct"), number("BOUGHT", "bought"),
+    gain("P&L RS", "pnl"), gain("P&L %", "pnl_pct"), number("QIB", "qib"), number("BOUGHT", "bought"),
     number("DAYS", "days"), number("SHARES LEFT", "shares"), number("BUY", "buy"),
     number("PRICE", "price"),
     ["PRICE OF", false, function (row) {

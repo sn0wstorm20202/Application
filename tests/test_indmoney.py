@@ -209,7 +209,7 @@ def test_daily_candles_before_the_listing_date_are_fetched(tmp_path):
 
 
 @pytest.mark.parametrize("who", [
-    company(listing=5), company(listing=day(1) - timedelta(days=120)), company(qib=None),
+    company(listing=5), company(listing=day(1) - timedelta(days=120)), company(board=None),
 ])
 def test_companies_outside_the_window_are_not_requested(tmp_path, who):
     api = simple_api()

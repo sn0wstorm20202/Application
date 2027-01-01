@@ -915,6 +915,38 @@ def test_a_second_start_asks_for_nothing_again(tmp_path):
     assert len(history_urls(world)) == asked and list(world.port()) == ["TEST"]
 
 
+def test_other_companies_are_looked_for_once_and_no_trade_is_changed(tmp_path, monkeypatch):
+    rows = ("TEST,Test Ltd,2025-08-04,mainboard,112.4", "LOW,Low Ltd,2025-08-04,mainboard,3")
+    found = charts() | charts("LOW")
+    rule = paper.report.ipo_breakout
+    with monkeypatch.context() as old:  # as saved while the QIB still decided
+        old.setattr(rule, "is_excluded", lambda c: c.board == "sme" or c.qib <= 50)
+        old.setattr(rule, "UNIVERSE", "")
+        world = filled(tmp_path, found=found, rows=rows)
+    saved = world.saved()
+    del saved["universe"]  # a file from before had none
+    assert list(saved["trades"]) == ["TEST"]
+    saved["trades"]["TEST"] |= {"origin": "LIVE", "by_hand": True}
+    history.save(world.path(), saved)
+    before = world.saved()["trades"]["TEST"]
+
+    world.restart()
+    world.round()
+    world.go()
+    after = world.saved()
+    assert sorted(after["trades"]) == ["LOW", "TEST"]
+    assert after["trades"]["LOW"]["origin"] == "REBUILT"
+    assert after["trades"]["TEST"] == before
+    shown = world.groups()["OPEN"]
+    assert (shown["LOW"]["qib"], shown["TEST"]["qib"]) == ("3.00x", "112.40x")
+
+    asked = len(history_urls(world))
+    world.restart()
+    world.round()
+    world.go()
+    assert len(history_urls(world)) == asked
+
+
 def test_a_short_pause_is_left_to_the_scan(tmp_path):
     world = filled(tmp_path)
     asked = len(history_urls(world))

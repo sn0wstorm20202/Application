@@ -108,8 +108,10 @@ def test_the_history_file():
     companies, problems = load_companies(backtest.HISTORY_FILE)
     holidays, _ = load_holidays(ROOT / "nse_holidays.csv")
     calendar = TradingCalendar(holidays, set())
-    assert len(companies) == 213 and problems == []
-    assert all(c.board == "mainboard" and c.qib > 50 for c in companies)
+    assert problems == [] and len({c.symbol for c in companies}) == len(companies)
+    assert sum(c.qib is not None and c.qib > 50 for c in companies) >= 213
+    assert sum(c.qib is None or c.qib <= 50 for c in companies) > 200
+    assert all(c.board == "mainboard" for c in companies)
     assert all(calendar.is_trading_day(c.listing_date) for c in companies)
 
 
@@ -189,7 +191,8 @@ def test_a_run_finds_the_trade_that_find_match_finds(tmp_path):
     assert state["error"] is None and state["status"] == "" and state["can_run"]
     trades = rows_of(state, "TRADES")
     assert trades["title"] == "TRADES (1)"
-    assert trades["rows"][0][:5] == ["TEST", "05 Aug 2025 09:30", "1,006.00", "15-minute", "900.00"]
+    assert trades["rows"][0][:6] == [
+        "TEST", "112.40x", "05 Aug 2025 09:30", "1,006.00", "15-minute", "900.00"]
     company = load_companies(run.file)[0][0]
     raw = {tf: api.charts[("TEST", tf)] for tf in Timeframe}
     calendar = TradingCalendar(set(), {c.start.date() for c in raw[D1]})
@@ -248,7 +251,9 @@ def test_who_is_tested(tmp_path):
         listed("today", nse_listing_date=NOW.date()),
     ]
     found, problems = universe(path, ipo_breakout, IpoBook(book, None, False, []), NOW.date())
-    assert [c.symbol for c in found] == ["TEST", "NEW"] and problems == []
+    assert problems == []
+    assert [(c.symbol, c.qib) for c in found] == [
+        ("LOW", 10), ("TEST", Decimal("112.4")), ("FEW", 2), ("NEW", 80), ("OPEN", None)]
     with pytest.raises(FeedDown):
         universe(tmp_path / "none.csv", ipo_breakout, IpoBook([], None, False, []), NOW.date())
 
@@ -372,7 +377,8 @@ def test_a_day_is_asked_for_once(tmp_path):
     run.now = NOW + timedelta(days=1)
     run.go()
     later = run.candle_urls()[asked:]
-    assert len(later) == 1 and "1day" in later[0]  # with all kept days of the last year
+    # With all kept days of the last year, and once more because the new day is not in the answer.
+    assert len(later) == 2 and all("1day" in url for url in later)
     assert f"start_time={int(at(1, '00:00').timestamp())}000" in later[0]
 
 
@@ -761,17 +767,21 @@ def hourly_trade(symbol="HOUR"):
 
 
 def test_tables_of_several_trades(tmp_path):
-    rows = [ROW, "OLD,Old Ltd,2024-03-04,mainboard,80", ROW.replace("TEST", "HOUR"), ROW]
+    rows = [ROW, "OLD,Old Ltd,2024-03-04,mainboard,50", "HOUR,Hour Ltd,2025-08-04,mainboard,", ROW]
     run = Run(tmp_path, FakeApi(charts() | old_daily_trade() | hourly_trade()), rows)
     state = run.go()
     trades = rows_of(state, "TRADES")["rows"]
-    assert [(r[0], r[3]) for r in trades] == [  # newest buy first
+    assert [(r[0], r[4]) for r in trades] == [  # newest buy first
         ("HOUR", "1-hour"), ("TEST", "15-minute"), ("OLD", "daily")]
     assert [r[:2] for r in rows_of(state, "BY BUYING YEAR")["rows"]] == [["2024", "1"], ["2025", "2"]]
     assert [r[:2] for r in rows_of(state, "BY FIRST CHART")["rows"]] == [
         ["15-minute", "1"], ["1-hour", "1"], ["daily", "1"]]
+    assert [r[:2] for r in rows_of(state, "BY QIB")["rows"]] == [
+        ["Above 50x", "1"], ["50x or less", "1"], ["Not known", "1"]]
+    assert [r[1] for r in trades] == [None, "112.40x", "50.00x"]
     assert rows_of(state, "DATA NOTES")["lines"] != []  # the doubled row of the list is reported
     found = {r["symbol"]: r for r in csv.DictReader(io.StringIO(run.tester.csv(1)[1]))}
+    assert [found[s]["qib"] for s in ("HOUR", "TEST", "OLD")] == ["", "112.4", "50"]
     # Without the 15-minute chart the exits still use it for the hours after the buy.
     assert found["HOUR"]["shorter_hold_exit"] == "open"
     assert found["HOUR"]["also_without_15m_chart"] == "same buy"
@@ -932,7 +942,8 @@ def test_only_a_year_of_kept_days_is_compared(tmp_path):
     feed(tmp_path, api, at(date(2025, 10, 10), "12:00")).chart(listed, D1, date(2030, 1, 1))
     asked = [url for url in api.urls if "1day" in url]
     start = at(date(2025, 10, 10), "00:00") - timedelta(days=364)
-    assert len(asked) == 1 and f"start_time={int(start.timestamp())}000" in asked[0]
+    assert len(asked) == 2  # the second for the last day, which the answer lacks
+    assert f"start_time={int(start.timestamp())}000" in asked[0]
 
 
 def test_a_rescaling_seen_on_an_intraday_chart_leaves_one_scale(tmp_path):
@@ -950,7 +961,7 @@ def test_a_rescaling_seen_on_an_intraday_chart_leaves_one_scale(tmp_path):
     run.tester = run.new()
     run.now = at(4, "12:00")
     state = run.go()
-    assert rows_of(state, "TRADES")["rows"][0][2] == "503.00"
+    assert rows_of(state, "TRADES")["rows"][0][3] == "503.00"
     kept = history.load(run.folder / "backtest" / "candles" / "TEST_1d.json")
     assert Decimal(str(kept["rows"][0]["h"])) == 500
 
@@ -1005,8 +1016,8 @@ def test_a_second_strategy_with_its_own_exit_plans(tmp_path, monkeypatch, plans)
     n = len(plans)
     assert len(rows_of(other, "RESULT")["headings"]) == 1 + 2 * n
     trades = rows_of(other, "TRADES")
-    assert len(trades["headings"]) == len(trades["rows"][0]) == 6 + 2 * n
-    assert trades["numeric"] == [2, 4, *range(5, 5 + 2 * n, 2)]
+    assert len(trades["headings"]) == len(trades["rows"][0]) == 7 + 2 * n
+    assert trades["numeric"] == [1, 3, 5, *range(6, 6 + 2 * n, 2)]
     name, text = run.tester.csv(2)
     assert name == "second-way-backtest-2025-09-01.csv" and run.tester.csv(1) is None
     assert len(next(csv.reader(io.StringIO(text)))) == 11 + 5 * n
@@ -1106,7 +1117,7 @@ def test_a_sold_trade_in_the_table_and_the_csv(tmp_path):
     after = [d1(3, 880, 890, 870, 880)]  # opens below the stop of 900
     state_run = Run(tmp_path, FakeApi(charts(after=after)))
     state = state_run.go()
-    assert rows_of(state, "TRADES")["rows"][0][5:9] == [
+    assert rows_of(state, "TRADES")["rows"][0][6:10] == [
         "-13.02%", "stop, 06 Aug 2025", "-13.02%", "stop, 06 Aug 2025"]
     row = next(csv.DictReader(io.StringIO(state_run.tester.csv(1)[1])))
     assert (row["first_stop"], row["listing_day_high"]) == ("900.00", "1000.00")

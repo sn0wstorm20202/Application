@@ -1,6 +1,6 @@
 # IPO breakout strategy: complete rules
 
-Version 30 December 2026. Indian mainboard IPOs on NSE. Prices in rupees, times in IST.
+Version 1 January 2027: **the QIB rule is gone**, every mainboard IPO is taken. Indian mainboard IPOs on NSE. Prices in rupees, times in IST.
 
 This file is enough to build the strategy exactly. It holds the rules, tested reference code, the data rules, every data problem found so far with its fix, the words the app shows, and the results a correct build must give. Backtest data ends on 28 December 2026.
 
@@ -12,7 +12,7 @@ In messages, `SYM`, `X`, `N` and `D` stand for a symbol, a price, a number and a
 
 ## 1. Strategy in short
 
-1. Take only mainboard IPOs with a final QIB subscription **above 50 times**.
+1. Take every mainboard IPO. The QIB subscription is shown, but it is no rule: the person decides.
 2. Let price fall at least 3% below the listing-day high, and let at least 2 hours pass.
 3. On trading days 2 to 10, wait for a **green** 15-minute, 1-hour or daily candle that **closes above the listing-day high**. Any one chart is enough.
 4. Buy at the next candle's open. Skip it if that open is more than 12% above the listing-day high.
@@ -57,8 +57,7 @@ In messages, `SYM`, `X`, `N` and `D` stand for a symbol, a price, a number and a
 ## 3. Which IPOs
 
 - **Mainboard only.** SME IPOs are dropped first, before their data is checked, so they cause no messages.
-- **Final QIB above 50.** Exactly 50.00 fails. Use the figure after bidding has closed, not a figure from during the bidding.
-- **QIB not known yet:** give no signal, and show that the figure is missing.
+- **QIB is only shown.** Until 31 December 2026 a final QIB above 50 was needed. Now any figure, or none, gives the same signals and paper trades. Show the figure after bidding has closed, not one from during the bidding. A figure that is not known is shown as n/a.
 - **Listing date:** take the **earliest candle of all charts together** (ask for daily candles from 10 days before the listing date). If it is from before or after the listing date, the date is wrong. So is a listing date on which NSE was closed. Report the company and give no signal. A single chart that starts later is not an error (section 9.1).
 - **Symbol:** match a new listing to its exchange symbol by ISIN, not by name.
 - The series can be EQ, BE or BZ.
@@ -67,8 +66,8 @@ In messages, `SYM`, `X`, `N` and `D` stand for a symbol, a price, a number and a
 
 | Case | Rule | Shown |
 |---|---|---|
-| Board, listing date or QIB unknown | No signal | `SYM: not checked, missing or invalid listing date, board, QIB subscription.` (only what is missing) |
-| SME, or QIB 50 or less | Dropped silently: no line about its data, even if it is broken | Nothing |
+| Board or listing date unknown | No signal | `SYM: not checked, missing or invalid listing date, board.` (only what is missing) |
+| SME | Dropped silently: no line about its data, even if it is broken | Nothing |
 | InvIT or REIT in the IPO list | Not a share, never checked | `Not a share (InvIT or REIT)` |
 | Listing date is not a trading day | No signal | `SYM: not checked, listing date 09 Aug 2025 is not a trading day.` |
 | The earliest candle of all charts is **before** the listing date | The date is wrong. No signal | `SYM: its first candle is from 04 Aug 2025, before its listing date 05 Aug 2025. Check listing_date in companies.csv.` |
@@ -86,10 +85,10 @@ These rules are those of the example app's two public sources (INDmoney's IPO pa
 
 | Case | Rule | Shown |
 |---|---|---|
-| Subscription figures are **final** | Bidding has closed, the total and QIB are above 0, the source's update time is 17:00 or later on the closing day, and that day is past. A final figure never changes | `Bidding open, QIB not final`, `QIB not final yet` |
-| QIB of exactly 0 | Never final: it is read again | `Not checked, no final QIB` once listed |
+| Subscription figures are **final** | Bidding has closed, the total and QIB are above 0, the source's update time is 17:00 or later on the closing day, and that day is past. A final figure never changes | A final figure, else n/a |
+| QIB of exactly 0 | Never final: it is read again | n/a |
 | Typed file and IPO list disagree (QIB by more than 0.01, listing date, board) | The typed file wins | `SYM: companies.csv and the IPO list disagree (QIB 60 / 61.5). companies.csv is used.` |
-| A share that should be listed (planned date, else closing date + 7 days) is not in NSE's list, and its QIB passes or is unknown | Say so, for up to 115 days | `SYM: not scanned. Its QIB passes and it should be listed by now, but it is not in NSE's share list. Add it to companies.csv if it is listed.` |
+| A share that should be listed (planned date, else closing date + 7 days) is not in NSE's list | Say so, for up to 115 days | `SYM: not scanned. It should be listed by now, but it is not in NSE's share list. Add it to companies.csv if it is listed.` |
 | A source cannot be read or its layout changed | Keep and use the saved list. A changed layout is never an empty list or a zero | `IPO list: indmoney.com/ipo could not be read (HTTP 503). The list saved on D is used.` |
 | Saved list older than 45 minutes, or the last update failed | Say that it is old | `IPO data is old, last updated D IST.` |
 | How often | Read the sources at most every 15 minutes (NSE's list every 4 hours, 30 minutes while a listing is awaited). One request a second, at most 40 detail pages and no new one after 60 seconds in a round. A lost connection ends the round. SME pages are not asked for | |
@@ -98,7 +97,7 @@ These rules are those of the example app's two public sources (INDmoney's IPO pa
 | A replay of a past day without a saved list | Only the typed companies are scanned | `No IPO list is saved yet, so only companies.csv is scanned. Run --live without --as-of to collect it.` |
 | Market capitalisation cannot be had | It is not part of any rule | `Market cap: not available (reason).` |
 
-Why a company is not traded, in the IPO list: `QIB too low (42.5x, must be above 50x)`, `Not open yet`, `QIB passes, not listed yet`, `QIB passes, not in NSE's list`, `Not scanned`, `Watching, day 6`, `Watching, day 6. See data problems`, `Not checked, board unknown`, `Not checked, see data problems`.
+Why a company is not traded, in the IPO list: `Not open yet`, `Bidding open`, `Not listed yet`, `Not in NSE's list`, `Not scanned`, `Watching, day 6`, `Watching, day 6. See data problems`, `Not checked, board unknown`, `Not checked, see data problems`.
 
 ## 4. Setup and breakout
 
@@ -505,6 +504,7 @@ Another provider needs only the rules above.
 |---|---|
 | Completed days | Fetch once and keep. Ask only for new days |
 | Kept days | Compare with the provider's (the last 7 days at each live scan, a year each morning at 09:00 and with every new daily request). Any other price: fetch all charts of the company again, never join two scales |
+| The daily answer lacks the last trading day | INDmoney can repeat an old answer for the same request. Ask once more for another moment, and add the day only if the days that both answers have are equal | |
 | Two answers disagree about a finished day, even after that | No result for this company: `INDmoney gives different prices for the same finished day` |
 | An empty answer for a window with weekdays | Do not trust it: ask again after 1 hour (backtest: at the next run) |
 | A company with doubtful or missing candles | Ask for all of it again, at most once an hour |
@@ -814,7 +814,7 @@ The backtest and the answer key of section 15 sell **exact parts** of a trade (h
 
 | Case | Rule | Shown |
 |---|---|---|
-| Who | Every mainboard IPO with final QIB above 50 listed before today | |
+| Who | Every mainboard IPO listed before today, split into QIB above 50x, 50x or less, and not known | |
 | Window | Main window only (days 2 to 10), bought by day 11 | |
 | Candles | Completed days only, today is never used. A second run without the 15-minute chart | |
 | Returns | After 0.5% costs, before tax. Open trades at the last close. Win: return above 0 | |
@@ -848,7 +848,7 @@ The backtest and the answer key of section 15 sell **exact parts** of a trade (h
 | Entry moment 09:15: the breakout chart (15-minute) lacks the candle, the daily candle of that day has started and opens at 1,006.00 | Buy at 1,006.00 |
 | Entry moment 09:15: no chart has a candle starting then, the 15-minute chart has one at 09:30 | "Entry price unknown, data missing" |
 | Next open 12.00% above H, and 12.01% above H | Buy, and skip |
-| Final QIB exactly 50.00 | No trade |
+| Final QIB 0.4, 50.00 or unknown | The same trade as with any other QIB |
 | SME company with a broken candle | No output at all |
 | Stop and target touched on one day | Stop |
 | Day opens below the stop | Sold at the open, not at the stop |
@@ -974,6 +974,7 @@ Exit date and reason are those of the last sale. "+50%" is the second target (th
 
 ## 16. Limits
 
+- **The expected results of sections 14 and 15 are for the 213 IPOs with QIB above 50x only.** The rules were chosen on them.
 - **It is not proven.** There are only 58 trades, and the rules were chosen after seeing them. Expect less from new trades.
 - **The +12% raised stop was chosen on these trades too.** It cut the losing trades of the shorter hold from 26 to 14 and moved its average from +7.6% to +8.1%. On 151 trades with any QIB it **lowered** the average from +7.1% to +5.5%. Its main use is fewer losing trades, not more profit.
 - **The longer hold depends on open trades and a few big winners.** Its finished trades averaged only +2.7%.
@@ -994,8 +995,8 @@ Each case, the section that gives its rule, and the test of the example app that
 | 5 | SME IPOs are dropped before their data is checked | 3, 3.1 | `tests/test_rules.py::test_sme_is_silently_excluded`, `tests/test_cli.py::test_excluded_company_with_broken_rows_gives_no_output_at_all` |
 | 6 | SME IPOs are not shown, fetched or named in any list | 3.1 | `tests/test_web.py::test_sme_ipos_are_not_sent_to_the_page`, `tests/test_ipos.py::test_no_detail_page_of_an_sme_ipo_is_asked_for`, `tests/test_ipos.py::test_a_bad_sme_row_on_a_page_is_no_problem_line` |
 | 7 | Which row decides that an IPO is SME | 3.1 | `tests/test_window.py::test_which_ipos_are_sme`, `tests/test_window.py::test_an_sme_row_that_cannot_be_read_is_not_named` |
-| 8 | Final QIB exactly 50.00 fails | 3 | `tests/test_rules.py::test_case3_qib_must_be_above_50` |
-| 9 | Board, listing date or QIB unknown | 3.1 | `tests/test_rules.py::test_case14_missing_input_gives_one_problem_line`, `tests/test_cli.py::test_case14_problems_listed_while_other_companies_still_scan` |
+| 8 | A low QIB, or none, changes nothing | 3 | `tests/test_rules.py::test_any_qib_or_none_gives_the_same_result`, `tests/test_paper.py::test_other_companies_are_looked_for_once_and_no_trade_is_changed` |
+| 9 | Board or listing date unknown | 3.1 | `tests/test_rules.py::test_case14_missing_input_gives_one_problem_line`, `tests/test_cli.py::test_case14_problems_listed_while_other_companies_still_scan` |
 | 10 | Listing date on a day NSE was closed | 3.1 | `tests/test_rules.py::test_listing_date_on_a_weekend_is_a_problem` |
 | 11 | Candles before the listing date | 3.1 | `tests/test_rules.py::test_candles_before_the_listing_date_are_reported`, `tests/test_rules.py::test_a_listing_date_typed_late_never_gives_a_signal` |
 | 12 | First candle after the listing date | 3.1 | `tests/test_rules.py::test_a_listing_date_typed_too_early_is_reported` |
@@ -1004,7 +1005,7 @@ Each case, the section that gives its rule, and the test of the example app that
 | 15 | One chart that starts after the listing date is no wrong date | 3, 9.1 | `tests/test_ipo_md.py::test_one_chart_that_starts_late_is_no_wrong_listing_date` |
 | 16 | A corrected listing date | 3.1, 9.7 | `tests/test_live_faults.py::test_a_corrected_listing_date`, `tests/test_backtest.py::test_a_new_listing_date_makes_the_kept_file_useless` |
 | 17 | Nothing before the listing day's close | 3.1 | `tests/test_rules.py::test_nothing_before_the_listing_day_close` |
-| 18 | InvIT or REIT, not open, bidding open, QIB not final, QIB too low, not scanned | 3.2 | `tests/test_web.py::test_how_the_strategy_sees_an_ipo` |
+| 18 | InvIT or REIT, not open, bidding open, not listed yet, not scanned | 3.2 | `tests/test_web.py::test_how_the_strategy_sees_an_ipo` |
 | 19 | Invalid symbol, bad board, date or QIB, and a duplicate row | 3.1 | `tests/test_feed.py::test_companies_rows_are_validated` |
 | 20 | A row that conflicts with a ruled-out one | 3.1 | `tests/test_feed.py::test_a_row_that_conflicts_with_an_excluded_one_is_reported` |
 | 21 | Only NSE series EQ, BE, BZ | 3.1 | `tests/test_indmoney.py::test_symbols_are_found_on_nse_in_a_mainboard_series`, `tests/test_nse_daily.py::test_only_mainboard_series_count` |
@@ -1013,11 +1014,11 @@ Each case, the section that gives its rule, and the test of the example app that
 | 24 | A list row without an ISIN keeps the known one | 3.2 | `tests/test_review.py::test_a_list_row_without_an_isin_keeps_the_known_one` |
 | 25 | The symbol list is refreshed, and a new symbol is looked for again | 3.2 | `tests/test_indmoney.py::test_the_instrument_list_is_saved_and_refreshed` |
 | 26 | Typed file and IPO list disagree: the typed file wins | 3.2, 10 | `tests/test_web.py::test_companies_csv_wins_and_a_disagreement_is_reported`, `tests/test_faults.py::test_the_ipo_view_follows_companies_csv` |
-| 27 | A company ruled out by the list is not scanned | 3 | `tests/test_faults.py::test_a_ruled_out_company_from_the_ipo_list_is_not_scanned` |
+| 27 | A company ruled out by the list is not scanned | 3 | `tests/test_faults.py::test_only_the_kind_of_share_decides_what_is_scanned` |
 | 28 | Figures are final only after 17:00 of the closing day | 3.2 | `tests/test_ipos.py::test_final_figures` |
 | 29 | Final figures never change | 3.2 | `tests/test_ipos.py::test_final_figures_never_change` |
 | 30 | A zero QIB is never final and is read again | 3.2 | `tests/test_faults.py::test_a_zero_qib_is_never_final`, `tests/test_review.py::test_a_zero_qib_is_read_again_until_it_is_real` |
-| 31 | A share due for listing that NSE's list lacks | 3.2 | `tests/test_review.py::test_a_passing_ipo_missing_from_nse_is_reported`, `tests/test_ipos.py::test_a_due_listing_is_awaited_while_a_breakout_can_still_come` |
+| 31 | A share due for listing that NSE's list lacks | 3.2 | `tests/test_review.py::test_an_ipo_missing_from_nse_is_reported`, `tests/test_ipos.py::test_a_due_listing_is_awaited_while_a_breakout_can_still_come` |
 | 32 | NSE's list is read more often while a listing is awaited | 3.2 | `tests/test_review.py::test_the_nse_list_is_read_more_often_while_a_listing_is_awaited` |
 | 33 | A source layout that changed is an error, never an empty list | 3.2 | `tests/test_ipos.py::test_a_changed_layout_is_reported_and_keeps_what_was_saved`, `tests/test_faults.py::test_a_home_page_list_that_is_gone_is_reported` |
 | 34 | One bad row does not lose the others | 3.2 | `tests/test_ipos.py::test_one_bad_row_does_not_lose_the_others` |
@@ -1477,3 +1478,4 @@ Each case, the section that gives its rule, and the test of the example app that
 | 488 | A run over midnight keeps its day | 12.9 | `tests/test_backtest.py::test_a_run_over_midnight_keeps_the_day_it_started_on` |
 | 489 | The warnings shown with the results | 12.9 | `tests/test_backtest.py::test_the_labels` |
 | 490 | EXIT shows the highest high and the trail level of the row, today's included | 12.8 | `tests/test_activity.py::test_exit_says_what_the_row_says`, `tests/test_activity_web.py::test_a_late_signal_with_a_new_high_today` |
+| 491 | An old answer without the last trading day is completed, never mixed with another scale | 9.7 | `tests/test_live.py::test_an_old_copy_without_the_last_day_is_completed`, `tests/test_live.py::test_a_last_day_on_another_scale_is_not_mixed_in` |
