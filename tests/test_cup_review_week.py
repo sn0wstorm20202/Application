@@ -29,7 +29,8 @@ from pathlib import Path
 import pytest
 from cup_helpers import (
     HANDLE, RIM, FakeCandles, FakeNse, Short, aggregate, bars, bonus, cup, history_candles, index_value,
-    make_store, market, narrow, number, quiet, rows, setup, signal_today, split_day, steady,
+    make_store, market, narrow, number, quarter_rows, quiet, rows, setup, signal_today,
+    split_day, steady,
     weekdays,
 )
 
@@ -149,9 +150,10 @@ class Week:
             self.nse.add(day, prices, previous, index_value(i), actions)
             for name, daily in self.stocks.items():
                 quarters = live15[i - S] if name == "LIVE15" else split_day(daily[i])
-                found = rows(day, quarters)
+                found = quarter_rows(day, quarters)
                 for symbol in ([name] if name != "RENCO" else
                                ["RENNEW"] if i >= RENAME_AT else ["RENCO", "RENNEW"]):
+                    charts.setdefault((symbol, "5minute"), []).extend(rows(day, quarters))
                     charts.setdefault((symbol, "15minute"), []).extend(found)
                     built = R.hours({symbol: bars([day], quarters, 15)})[symbol]
                     charts.setdefault((symbol, "60minute"), []).extend(
@@ -345,7 +347,7 @@ def test_signals_found_in_the_week_are_live_and_the_first_filling_is_rebuilt(wee
     assert (daily["signal"], daily["buy"]) == (number(found.days[S + 1]), number(found.days[S + 2]))
     assert (daily["state"], daily["mark"]) == ("open", "LIVE")
     (short,) = found.trades_of("FINAL", "QUARTER", "LIVE15")
-    tuesday = files.slots(number(found.days[S + 1]))
+    tuesday = files.slots(number(found.days[S + 1]), 15)
     assert (short["signal"], short["buy"], short["price"]) == (tuesday[2], tuesday[3], 101.35)
     assert short["mark"] == "LIVE"
     # saved by the update right after the signal candle, before the next candle was over

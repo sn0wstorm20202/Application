@@ -12,7 +12,8 @@ from scanner.cup import files, nse
 from scanner.cup.files import PACK_PATH, pack_path  # noqa: F401  (used as store.…)
 
 PRICES_FOLDER = "prices-2010-to-30-dec-2026"
-CANDLE_FOLDERS = {"quarter": "candles-15-minute-to-31-dec-2026",
+CANDLE_FOLDERS = {"five": files.FIVE_FOLDER,
+                  "quarter": "candles-15-minute-to-31-dec-2026",
                   "hour": "candles-1-hour-to-31-dec-2026"}
 NSE_FOLDER = "nse-31-dec-2026"
 PACK_PRICES_THROUGH = 20261230
@@ -65,8 +66,9 @@ def tidy(folder: Path, state: dict | None) -> None:
     """Delete stored data that the pointer does not name."""
     if state is None:
         return
-    kept = {state.get(k) for k in ("prices", "quarter", "hour", "quick")}
-    for pattern in ("prices-*", "quarter-*", "hour-*", "quick-*"):
+    names = ("prices", *files.KEYS, "quick")
+    kept = {state.get(k) for k in names}
+    for pattern in (f"{name}-*" for name in names):
         for path in Path(folder).glob(pattern):
             if path.name in kept:
                 continue
@@ -129,24 +131,69 @@ def setup(folder: Path, pack: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     m = R.load(pack / PRICES_FOLDER)
     prices = save_prices(m, folder, 1)
+    stores = {}
     for name, source in CANDLE_FOLDERS.items():
-        target = folder / f"{name}-00001"
-        shutil.rmtree(target, ignore_errors=True)
-        # copyfile: a read-only file of the pack must not make a copy that cannot be flushed
-        shutil.copytree(pack / source, target, copy_function=shutil.copyfile)
-        for path in target.iterdir():
-            files.flush(path)
+        # Without a good 5-minute folder the other charts are set up, and 5 MIN when it is good.
+        there = name != "five" or not unreadable(pack / source)
+        stores[name] = _copy_candles(pack / source, folder, name) if there else None
     kept = files.nse_day(folder, PACK_CANDLES_THROUGH)
     kept.mkdir(parents=True, exist_ok=True)
     for source in (pack / NSE_FOLDER).iterdir():
         shutil.copyfile(source, kept / source.name)
     save_state(folder, {
         "run": 1, "prices": prices, "days_through": PACK_PRICES_THROUGH,
-        "quarter": "quarter-00001", "hour": "hour-00001",
+        **stores, "five_run": None, "five_ready": False,
         "candles_through": PACK_CANDLES_THROUGH, "candles_scaled_through": PACK_CANDLES_THROUGH,
         "quick": None, "splits": [], "closed": [], "names": equity_names(folder.parent),
         "check": [],
     })
+
+
+def unreadable(source: Path) -> str:
+    """"" for a candle folder that can be read and is not empty, else the kind of the error."""
+    try:
+        if not R.load_candles(source):
+            raise ValueError("empty")
+    except Exception as failure:
+        return type(failure).__name__
+    return ""
+
+
+def _copy_candles(source: Path, folder: Path, key: str) -> str:
+    """A candle folder of the pack as the first store of `key`. Returns its name."""
+    target = folder / f"{key}-00001"
+    shutil.rmtree(target, ignore_errors=True)
+    # copyfile: a read-only file of the pack must not make a copy that cannot be flushed
+    shutil.copytree(source, target, copy_function=shutil.copyfile)
+    for path in target.iterdir():
+        files.flush(path)
+    return target.name
+
+
+def adopt_five(m: R.Market, folder: Path, state: dict, pack: Path) -> None:
+    """Give an installation without 5-minute candles those of the pack, with the new symbols and
+    splits since then. Nothing of the other charts is touched."""
+    folder = Path(folder)
+    name = _copy_candles(Path(pack) / CANDLE_FOLDERS["five"], folder, "five")
+    renamed = {}  # symbol of the pack -> symbol of today
+    for s in m.stocks.values():
+        older = [(row, symbol) for row, symbol in s.old
+                 if int(m.days[s.day[row]]) > PACK_PRICES_THROUGH]
+        if older:
+            renamed[min(older)[1]] = s.symbol
+    changes: dict[int, dict[str, float]] = {}
+    for ident, found in factors(m, state, PACK_CANDLES_THROUGH).items():
+        for day, factor in found:
+            changes.setdefault(day, {})[m.stocks[ident].symbol] = factor
+    if renamed or changes:
+        candles = load_candles(folder, name)
+        if _bring_up(candles, renamed, changes):
+            state["run"] += 1
+            name = f"five-{state['run']:05d}"
+            save_candles(candles, folder, name)
+    state.update(five=name, five_run=state["run"], five_ready=False, quick=None)
+    save_state(folder, state)
+    tidy(folder, state)
 
 
 def fits(m: R.Market, found: nse.Files) -> bool:
@@ -223,8 +270,22 @@ def factors(m: R.Market, state: dict, after: int) -> dict[str, list[tuple[int, f
     return found
 
 
+def _bring_up(candles: dict, renamed: dict, changes: dict) -> bool:
+    """New symbols, then the splits of each day, on `candles`. True if something changed."""
+    touched = False
+    for old, new in renamed.items():
+        if old in candles and new not in candles:
+            candles[new] = candles.pop(old)
+            touched = True
+    for day, by in sorted(changes.items()):
+        if by.keys() & candles.keys():
+            R.rescale(candles, by, day)
+            touched = True
+    return touched
+
+
 def upkeep_candles(m: R.Market, folder: Path, state: dict, run: int) -> None:
-    """New symbols and splits in both candle stores, saved under the new number."""
+    """New symbols and splits in the candle stores, saved under the new number."""
     renamed = state.get("renamed", {})
     steps = factors(m, state, state.get("candles_scaled_through") or state["days_through"])
     changes: dict[int, dict[str, float]] = {}
@@ -235,16 +296,7 @@ def upkeep_candles(m: R.Market, folder: Path, state: dict, run: int) -> None:
         if not state.get(chart) or not (renamed or changes):
             continue
         candles = load_candles(folder, state[chart])
-        touched = False
-        for old, new in renamed.items():
-            if old in candles and new not in candles:
-                candles[new] = candles.pop(old)
-                touched = True
-        for day, by in sorted(changes.items()):
-            if by.keys() & candles.keys():
-                R.rescale(candles, by, day)
-                touched = True
-        if touched:
+        if _bring_up(candles, renamed, changes):
             name = f"{chart}-{run:05d}"
             save_candles(candles, folder, name)
             state[chart] = name

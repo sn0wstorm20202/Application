@@ -1,5 +1,5 @@
 """The cup and handle strategy inside the app: starts the jobs, asks INDmoney for the candles of
-1 HOUR and 15 MIN and for live prices, and hands out the files that the jobs write.
+5 MIN, 15 MIN and 1 HOUR and for live prices, and hands out the files that the jobs write.
 
 No numpy here: everything that needs it runs in a job, which is a process of its own and ends.
 """
@@ -19,9 +19,9 @@ from pathlib import Path
 
 from scanner import history, indmoney
 from scanner.cup import files
-from scanner.cup.feed import CupFeed, moment
+from scanner.cup.feed import CHART_OF, FIVE, WINDOWS, CupFeed, moment
 from scanner.feed import FeedDown
-from scanner.market import IST, Timeframe, TradingCalendar
+from scanner.market import IST, TradingCalendar
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND = [sys.executable, "-m", "scanner.cup"]
@@ -36,21 +36,28 @@ ROUNDS_COMPLETE = time(15, 30, 20)  # a day asked after this has all its candles
 FEED_PAUSE = timedelta(seconds=60)  # after FeedDown
 QUOTES_FROM, QUOTES_UNTIL = time(9, 16), time(15, 30)
 QUOTES_EVERY = 30  # seconds
+QUOTES_PER_ASK = 400  # INDmoney refuses an address of 728 shares as too long (HTTP 414)
 PAGE_SEEN = timedelta(minutes=2)  # live prices only while the page asks for cup data
 REST = 5  # seconds between two looks at the clock
 PER_REQUEST = 5  # symbols in one candle request
-DAYS_PER_REQUEST = indmoney.WINDOWS[Timeframe.M15].days
-CHART_OF = {"quarter": Timeframe.M15, "hour": Timeframe.H1}
-TOKEN_TEXT = "1 HOUR and 15 MIN wait for a new INDmoney token: {}"
+DAYS_PER_REQUEST = WINDOWS[FIVE].days
+TOKEN_TEXT = "5 MIN, 15 MIN and 1 HOUR wait for a new INDmoney token: {}"
 # How the FeedDown texts of a missing and of a refused or expired token begin (indmoney.py)
 TOKEN_FAULTS = ("no access token", "INDmoney refused the access token")
-NO_CANDLES_TEXT = "1 HOUR and 15 MIN get no new candles: {}"
+NO_CANDLES_TEXT = "5 MIN, 15 MIN and 1 HOUR get no new candles: {}"
 READ_ONLY = ("Another copy of the scanner works on the cup and handle data, so this one only "
              "shows it.")
 NOT_SET_UP = ("NOT SET UP: the price history is read once from {}, but that folder is not there. "
               "Put it back, or name it in CUP_PACK, and restart the scanner.")
 SETTING_UP = ("The price history is being read and the trades since 1 January 2026 are worked "
               "out. This takes a few minutes.")
+FIVE_MISSING = ("5 MIN is NOT SET UP: its candles are read once from {}, but that folder is not "
+                "there. Put it back and the app sets 5 MIN up by itself. The other three charts "
+                "work without it.")
+FIVE_ASKING = ("5 MIN is being set up: the 5-minute candles after 31 December 2026 are being asked "
+               "for, {} stock(s) are still missing. The other three charts are not affected.")
+FIVE_WORKING = ("5 MIN is being set up: its candles are read from the pack and the trades since "
+                "6 October 2026 are worked out. This takes a few minutes.")
 NAMES = {"morning": "morning check", "evening": "evening update", "update": "chart update",
          "backtest": "backtest"}
 VIEWS = ("live", "setups", "portfolio", "backtest")
@@ -119,7 +126,8 @@ def next_job(now: datetime, status: dict, wanted: dict, flags: dict,
 
     `flags`: store and pack (are they there), morning_day (of ex-today.json), morning_tried and
     evening_tried (a try that changed nothing), started (the evening job has run), complete,
-    again and history (files that wait), upto and updated (rounds), backtest (asked for).
+    again and history (files that wait), upto and updated (rounds), backtest (asked for),
+    five (5 MIN can be set up now) and unfinished (an evening job broke off).
     """
     calendar = TradingCalendar(holidays, set())
     store = flags.get("store")
@@ -133,7 +141,8 @@ def next_job(now: datetime, status: dict, wanted: dict, flags: dict,
             if flags.get("pack"):
                 return ["evening"]
         elif (not flags.get("started") or _day_wanted(now, status, calendar)
-                or _candles_wait(wanted, flags)):
+                or _candles_wait(wanted, flags) or flags.get("five")
+                or flags.get("unfinished")):
             return ["evening"]
     if store and flags.get("upto") and flags.get("upto") != flags.get("updated"):
         return ["update", "--upto", str(flags["upto"])]
@@ -158,6 +167,7 @@ class Job:
     process: subprocess.Popen
     started: datetime
     before: tuple  # what is stored, to see whether the job changed it
+    partial: bool = False  # an evening job with 5-minute histories still to be asked
 
 
 @dataclass
@@ -203,17 +213,19 @@ class Cup:
         self._today = 0  # the day of what follows
         self._answers: dict[str, Answer] = {}
         self._confirmed: dict[str, set[int]] = {}  # single slots that a second round lacked too
-        self._singles: dict[str, set[int]] = {}
+        # symbol -> slot without a candle -> the newest slot of the round that first lacked it
+        self._lacking: dict[str, dict[int, int]] = {}
         self._round: tuple[int, list[str], CupFeed] | None = None
         self._done: int | None = None  # upto of the last whole round
         self._day_tried: dict[int, datetime] = {}
         self._history_asked: set[str] = set()
-        self._history_left = 0
+        self._held = False  # the last evening job ran with histories still to be asked
         self._unknown: dict = {}
         self._token_problem = ""
         self._down_at: datetime | None = None
         self._faults: dict[str, str] = {}
         self._complete_cache: dict[int, tuple[float, bool]] = {}
+        self._store_cache: tuple[int, dict] | None = None
         # Live prices
         self._seen: datetime | None = None
         self._prices: dict = {}
@@ -277,11 +289,22 @@ class Cup:
     def _wanted(self) -> dict:
         return files.read_json(files.wanted(self.folder))
 
+    def _store_doc(self) -> dict:
+        """store.json, read again when it changes. {} if it cannot be had."""
+        path = files.store(self.folder)
+        try:
+            changed = path.stat().st_mtime_ns
+            if self._store_cache is None or self._store_cache[0] != changed:
+                self._store_cache = changed, history.load(path) or {}
+        except OSError:
+            return {}
+        return self._store_cache[1]
+
     def _stored(self) -> tuple:
         status = self._status()
         new = self.folder / "new"
         return (status.get("days_through"), status.get("candles_through"),
-                tuple(status.get("closed", [])),
+                tuple(status.get("closed", [])), self._store_doc().get("five"),
                 tuple(sorted(str(p.relative_to(new)) for p in new.rglob("*.json"))))
 
     def _complete(self, day: int) -> bool:
@@ -292,14 +315,22 @@ class Cup:
             return False
         kept = self._complete_cache.get(day)
         if kept is None or kept[0] != changed:
-            kept = changed, bool(files.read_json(path).get("complete"))
+            kept = changed, bool(files.read_day(path).get("complete"))
             self._complete_cache[day] = kept
         return kept[1]
+
+    def _unasked(self, wanted: dict) -> list[str]:
+        """The symbols of wanted.json's histories that this run has not asked and that have no
+        file. Read from what is there, so no order of the threads after a start matters."""
+        return [s for s in wanted.get("history", {})
+                if s not in self._history_asked
+                and not files.history_file(self.folder, s).exists()]
 
     def _flags(self, wanted: dict) -> dict:
         days = wanted.get("days", [])
         new = self.folder / "new"
         again = {int(day) for day in wanted.get("again", {})}
+        stored = self._store_doc()
         return {
             "store": files.store(self.folder).exists(),
             "pack": self.pack.is_dir(),
@@ -308,8 +339,12 @@ class Cup:
             "evening_tried": self._tried.get("evening"),
             "started": self._started,
             "complete": {day for day in days[:1] if self._complete(day)},
-            "again": {day for day in again if files.again(self.folder, day).exists()},
-            "history": any(new.glob("history/*.json")) and not self._history_left,
+            "again": {day for day in again if files.read_day(files.again(self.folder, day))},
+            "five": bool(stored) and not stored.get("five")
+            and (self.pack / files.FIVE_FOLDER).is_dir(),
+            "unfinished": any(stored.get(key) for key in files.KEYS) and not stored.get("quick"),
+            "history": (self._held or any(new.glob("history/*.json")))
+            and not self._unasked(wanted),
             "upto": self._upto,
             "updated": self._updated,
             "backtest": self._backtest,
@@ -342,6 +377,11 @@ class Cup:
         env = {k: v for k, v in os.environ.items() if k.upper() != indmoney.TOKEN_NAME}
         env["OPENBLAS_NUM_THREADS"] = "1"
         env["CUP_PACK"] = str(self.pack)
+        partial = False
+        if args[0] == "evening":
+            wanted = self._wanted()
+            partial = any("five" in wanted["history"][s] for s in self._unasked(wanted))
+        env[files.PARTIAL] = "1" if partial else ""
         before = self._stored()
         try:
             process = self._spawn(
@@ -353,7 +393,7 @@ class Cup:
                 self._updated = int(args[2])
             self._backtest = self._backtest and args[0] != "backtest"
             return
-        self._job = Job(args, process, now, before)
+        self._job = Job(args, process, now, before, partial)
 
     def _last_line(self) -> str:
         try:
@@ -376,6 +416,7 @@ class Cup:
         changed = not code and self._stored() != job.before
         if name == "evening":
             self._started = True
+            self._held = job.partial or (bool(code) and self._held)
             self._tried[name] = None if changed else now
         elif name == "morning":
             self._tried[name] = now
@@ -392,10 +433,10 @@ class Cup:
         if today == self._today:
             return
         self._today = today
-        self._answers, self._confirmed, self._singles = {}, {}, {}
+        self._answers, self._confirmed, self._lacking = {}, {}, {}
         self._round, self._done = None, None
         self._day_tried, self._history_asked = {}, set()
-        doc = files.read_json(files.new_day(self.folder, today))
+        doc = files.read_day(files.new_day(self.folder, today))
         try:
             asked = datetime.fromisoformat(doc["asked"])
             for symbol, candles in doc["candles"].items():
@@ -423,7 +464,7 @@ class Cup:
         except Exception as error:
             self._down_at, self._round = now, None
             self._faults["candles"] = (
-                f"The 15-minute candles could not be fetched ({type(error).__name__}).")
+                f"The candles could not be fetched ({type(error).__name__}).")
             return False
         if worked:
             self._token_problem, self._down_at = "", None
@@ -437,17 +478,14 @@ class Cup:
         self._new_day(now)
         wanted = self._wanted()
         symbols = wanted.get("symbols", [])
-        pending = [s for s in wanted.get("history", {})
-                   if s not in self._history_asked
-                   and not files.history_file(self.folder, s).exists()]
-        self._history_left = len(pending)
+        pending = self._unasked(wanted)
         days = [d for d in wanted.get("days", [])
                 if not self._complete(d) and _due(self._day_tried.get(d), now)]
         if days and symbols:
             self._fetch_days(days, symbols, now)
             return True
         again = {int(d): s for d, s in wanted.get("again", {}).items()
-                 if not files.again(self.folder, int(d)).exists()}
+                 if not files.read_day(files.again(self.folder, int(d)))}
         if again:
             day = min(again)
             self._fetch_again(day, again[day], now)
@@ -458,7 +496,6 @@ class Cup:
             return True
         if pending:
             self._fetch_history(pending, wanted["history"], now)
-            self._history_left = len(pending) - min(len(pending), PER_REQUEST)
             return True
         return False
 
@@ -483,9 +520,9 @@ class Cup:
         latest, queue, feed = self._round
         batch = queue[:PER_REQUEST]
         start = _at(self._today, time(0))
-        found = feed.batch(Timeframe.M15, batch, start, now)
+        found = feed.batch(FIVE, batch, start, now)
         for symbol in batch:
-            self._note(symbol, found[symbol], feed.untraded_of(symbol, Timeframe.M15), now, latest)
+            self._note(symbol, found[symbol], feed.untraded_of(symbol, FIVE), now, latest)
         del queue[:PER_REQUEST]
         if not queue:
             self._round, self._done = None, latest
@@ -493,8 +530,8 @@ class Cup:
 
     def _note(self, symbol: str, found: list | str, untraded: set[int], now: datetime,
               latest: int) -> None:
-        """Keep the newest answer. A single slot without a candle that a second round lacks too
-        had no trades."""
+        """Keep the newest answer. Up to 3 slots in a row without a candle, with one behind them,
+        had no trades if a round 15 minutes of candles later lacks them too."""
         known = self._answers.get(symbol)
         if isinstance(found, str):
             if known is None:
@@ -505,13 +542,19 @@ class Cup:
         candles = [r for r in found if r[0] <= latest]
         due = [s for s in files.slots(self._today) if s <= latest]
         have = {r[0] for r in candles} | (untraded & set(due))
-        singles = {
-            due[i] for i in range(len(due) - 1)
-            if due[i] not in have and (i == 0 or due[i - 1] in have) and due[i + 1] in have}
-        seen_before, asked_for = self._singles.get(symbol, (set(), None))
-        if asked_for is not None and asked_for != latest:
-            self._confirmed.setdefault(symbol, set()).update(singles & seen_before)
-        self._singles[symbol] = singles, latest
+        lacking, run = [], []
+        for slot in due:  # a run that reaches the newest slot is never added
+            if slot not in have:
+                run.append(slot)
+                continue
+            if len(run) <= 3:
+                lacking += run
+            run = []
+        first = self._lacking.get(symbol, {})
+        first = self._lacking[symbol] = {slot: first.get(slot, latest) for slot in lacking}
+        self._confirmed.setdefault(symbol, set()).update(
+            slot for slot, at in first.items()
+            if moment(latest) - moment(at) >= timedelta(minutes=15))
         none = (untraded | self._confirmed.get(symbol, set())) & set(due)
         none -= {r[0] for r in candles}
         self._answers[symbol] = Answer(now, candles, sorted(none))
@@ -527,7 +570,8 @@ class Cup:
     def _write(self, path: Path, day: int, asked: datetime, upto: int,
                answers: dict[str, Answer], complete: bool) -> None:
         files.write(path, files.dump({
-            "day": day, "asked": asked.isoformat(), "upto": upto, "complete": complete,
+            "day": day, "minutes": files.DAY_MINUTES, "asked": asked.isoformat(), "upto": upto,
+            "complete": complete,
             "candles": {s: a.candles for s, a in answers.items() if a.candles or not a.failed},
             "untraded": {s: a.untraded for s, a in answers.items() if a.untraded},
             "failed": {s: a.failed for s, a in answers.items() if a.failed},
@@ -552,13 +596,13 @@ class Cup:
             if self._stop.is_set():
                 return {}
             batch = symbols[i:i + PER_REQUEST]
-            found = feed.batch(Timeframe.M15, batch, start, end)
+            found = feed.batch(FIVE, batch, start, end)
             for symbol in batch:
                 rows = found[symbol]
                 if isinstance(rows, str):
                     answers[symbol] = Answer(now, [], [], rows)
                 else:
-                    untraded = sorted(feed.untraded_of(symbol, Timeframe.M15))
+                    untraded = sorted(feed.untraded_of(symbol, FIVE))
                     answers[symbol] = Answer(now, rows, untraded)
         return answers
 
@@ -601,7 +645,7 @@ class Cup:
             while start < now:
                 if self._stop.is_set():
                     return
-                end = min(start + indmoney.WINDOWS[tf], now)
+                end = min(start + WINDOWS[tf], now)
                 for symbol, rows in feed.batch(tf, batch, start, end).items():
                     if isinstance(rows, list):
                         found[symbol][key] += rows
@@ -619,7 +663,7 @@ class Cup:
                 .get("rows", {}) for v in files.VERSIONS for c in files.CHARTS}
 
     def quotes(self) -> None:
-        """One request for the prices of everything that is listed. They change no file."""
+        """The prices of everything that is listed, in a few requests. They change no file."""
         now = self._clock()
         if (self.read_only or not self._calendar.is_regular_day(now.date())
                 or not QUOTES_FROM <= now.time() <= QUOTES_UNTIL):
@@ -637,7 +681,9 @@ class Cup:
                     codes[symbol] = feed.code(symbol)
                 except ValueError:
                     continue
-            found = feed.live_quotes(codes)
+            found, listed = {}, list(codes.items())
+            for i in range(0, len(listed), QUOTES_PER_ASK):
+                found |= feed.live_quotes(dict(listed[i:i + QUOTES_PER_ASK]))
         except FeedDown as error:
             self._price_problem, self._prices = str(error), {}
             return
@@ -701,7 +747,11 @@ class Cup:
                          if tried is not None else "")
                 working = f"The {NAMES[name]} stopped: {why.rstrip('.')}.{again}"
         problems = list(status.get("problems", [])) + list(status.get("update_problems", []))
-        behind = sorted(self._wanted().get("history", {}))
+        wanted, stored_doc = self._wanted(), self._store_doc()
+        fives = any(files.book(self.folder, v, "FIVE").exists() for v in files.VERSIONS)
+        # While 5 MIN is catching up, its own note says what is missing.
+        behind = sorted(symbol for symbol, keys in wanted.get("history", {}).items()
+                        if fives or set(keys) != {"five"})
         if behind:
             more = f" and {len(behind) - 20} more" if len(behind) > 20 else ""
             problems.append(f"{len(behind)} stock(s) have no candles up to date: "
@@ -714,6 +764,8 @@ class Cup:
                 entry = summary.get(f"{v}-{c}", {})
                 charts[f"{v}-{c}"] = {
                     "count": entry.get("count"), "upto": entry.get("upto", ""),
+                    "note": self._five_note(v, wanted, stored_doc, problems)
+                    if c == "FIVE" else "",
                     **{view: self._stamp(v, c, view) for view in VIEWS}}
         running = job is not None and job.args[0] == "backtest"
         text = ""
@@ -731,12 +783,23 @@ class Cup:
             "prices": {"on": bool(self._prices), "message": self._price_problem},
         }
 
+    def _five_note(self, version: str, wanted: dict, stored: dict, problems: list[str]) -> str:
+        """Why there is no 5 MIN book of this version yet, "" if there is one."""
+        if not stored or files.book(self.folder, version, "FIVE").exists():
+            return ""
+        folder = self.pack / files.FIVE_FOLDER
+        if not stored.get("five") and not folder.is_dir():
+            return FIVE_MISSING.format(f"{self.pack}\\{files.FIVE_FOLDER}")
+        if not stored.get("five"):  # the evening job says why it cannot be read
+            why = next((p for p in problems if p.startswith("5 MIN is NOT SET UP:")), "")
+            if why:
+                return why
+        missing = sum("five" in keys for keys in wanted.get("history", {}).values())
+        return FIVE_ASKING.format(missing) if missing else FIVE_WORKING
+
     def _book_missing(self) -> bool:
         """A book of the setup, or its views, are not there yet."""
-        try:
-            stored = history.load(files.store(self.folder)) or {}
-        except OSError:
-            return False
+        stored = self._store_doc()
         charts = ["DAILY", *(c for key, c in (("hour", "HOUR"), ("quarter", "QUARTER"))
                              if stored.get(key))]
         return not all(files.book(self.folder, v, c).exists()

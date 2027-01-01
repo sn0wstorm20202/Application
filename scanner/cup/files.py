@@ -12,8 +12,13 @@ from pathlib import Path
 
 FOLDER = "cup"  # in the data folder
 VERSIONS = ("FINAL", "RAW")
-CHARTS = ("DAILY", "HOUR", "QUARTER")
-NAMES = {"DAILY": "DAILY", "HOUR": "1 HOUR", "QUARTER": "15 MIN"}
+CHARTS = ("DAILY", "HOUR", "QUARTER", "FIVE")  # this order: the older books are worked out first
+NAMES = {"DAILY": "DAILY", "HOUR": "1 HOUR", "QUARTER": "15 MIN", "FIVE": "5 MIN"}
+KEYS = {"five": "FIVE", "quarter": "QUARTER", "hour": "HOUR"}  # candle store -> chart
+MINUTES = {"FIVE": 5, "QUARTER": 15, "HOUR": 60}  # of one candle
+DAY_MINUTES = 5  # of the candles in new/<day>.json
+FIVE_FOLDER = "candles-5-minute-to-31-dec-2026"  # in the pack
+PARTIAL = "CUP_PARTIAL"  # set for an evening job while 5-minute histories are still to ask
 TRIES = 10  # to put a file in place while a reader holds the old one
 SETTLE = timedelta(seconds=20)  # a candle is final this long after its end, as in the IPO scan
 PACK_PATH = r"D:\Backktests\Cup and Handle Strategy\7 App prompt\cup-and-handle-app-pack"
@@ -26,6 +31,11 @@ def pack_path() -> Path:
 
 class Busy(Exception):
     """Another process holds the lock."""
+
+
+def key_of(chart: str) -> str:
+    """The candle store of a short chart: "FIVE" -> "five"."""
+    return next(key for key, of in KEYS.items() if of == chart)
 
 
 def slug(version: str, chart: str) -> str:
@@ -90,22 +100,28 @@ def read_json(path: Path) -> dict:
         return {}
 
 
+def read_day(path: Path) -> dict:
+    """A day file or second answer of 5-minute candles. {} also for one of another length."""
+    doc = read_json(path)
+    return doc if doc.get("minutes") == DAY_MINUTES else {}
+
+
 def dump(data: dict) -> bytes:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def slots(day: int) -> list[int]:
-    """The starts of the 25 candles of 15 minutes of a day, as yyyymmddhhmm."""
-    return [day * 10000 + (555 + 15 * i) // 60 * 100 + (555 + 15 * i) % 60 for i in range(25)]
+def slots(day: int, minutes: int = 5) -> list[int]:
+    """The starts of the candles of a day, as yyyymmddhhmm: 75 of 5 minutes, 25 of 15."""
+    return [day * 10000 + at // 60 * 100 + at % 60 for at in range(555, 930, minutes)]
 
 
 def last_candle(now: datetime) -> int | None:
-    """The start of today's last finished 15-minute candle, None before 09:30:20."""
+    """The start of today's last finished 5-minute candle, None before 09:20:20."""
     opening = now.replace(hour=9, minute=15, second=0, microsecond=0)
-    done = (now - SETTLE - opening) // timedelta(minutes=15)
+    done = (now - SETTLE - opening) // timedelta(minutes=5)
     if done < 1:
         return None
-    return slots(int(f"{now:%Y%m%d}"))[min(done, 25) - 1]
+    return slots(int(f"{now:%Y%m%d}"))[min(done, 75) - 1]
 
 
 def replace(part: Path, path: Path) -> None:

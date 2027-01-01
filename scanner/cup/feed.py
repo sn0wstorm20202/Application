@@ -1,4 +1,4 @@
-"""15-minute and 1-hour candles of the cup and handle stocks from INDmoney. No numpy.
+"""5-minute, 15-minute and 1-hour candles of the cup and handle stocks from INDmoney. No numpy.
 
 Its requests go after every other one (indmoney.LAST), so an IPO scan never waits for them.
 """
@@ -6,22 +6,24 @@ Its requests go after every other one (indmoney.LAST), so an IPO scan never wait
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from scanner import indmoney
+from scanner.feed import make_candle
 from scanner.history import CODES_PER_CALL
 from scanner.indmoney import (
-    INTERVALS,
     LAST,
-    WINDOWS,
     Fetch,
     IndmoneyFeed,
     _epoch_ms,
+    _flat,
     _reason,
     http_get,
 )
-from scanner.market import IST, Timeframe
+from scanner.market import IST, SESSION_CLOSE, SESSION_OPEN, Candle, Timeframe, session_open
 from scanner.paper import CODE_RETRY
 
 # Slots without trades (volume 0 and one flat price): IndmoneyFeed leaves them out and lists them
@@ -35,6 +37,16 @@ from scanner.paper import CODE_RETRY
 # feeds keep rejecting them.
 
 NO_CANDLES = "INDmoney returned no candles"
+
+# The cup feed's own 5-minute interval. It is not a Timeframe, so the IPO strategy, which loops
+# over them, gets no 5-minute chart.
+FIVE = "5m"
+FIVE_SLOT = timedelta(minutes=5)
+INTERVALS = {FIVE: "5minute", Timeframe.M15: "15minute", Timeframe.H1: "60minute"}
+# One day under the API's limits: a window that is too wide is cut short without an error.
+WINDOWS = {FIVE: timedelta(days=6), Timeframe.M15: indmoney.WINDOWS[Timeframe.M15],
+           Timeframe.H1: indmoney.WINDOWS[Timeframe.H1]}
+CHART_OF = {"five": FIVE, "quarter": Timeframe.M15, "hour": Timeframe.H1}  # by candle store
 
 
 def moment(at: int) -> datetime:
@@ -122,6 +134,46 @@ class CupFeed(IndmoneyFeed):
             except (KeyError, TypeError):
                 found[symbol] = NO_CANDLES
         return found
+
+    def _candles(self, symbol: str, tf: Timeframe, rows: list[dict]) -> list[Candle]:
+        if tf != FIVE:
+            return super()._candles(symbol, tf, rows)
+        return self._five_candles(symbol, rows)
+
+    def _five_candles(self, symbol: str, rows: list[dict]) -> list[Candle]:
+        """The checks of IndmoneyFeed._candles, in the same order, for slots of 5 minutes."""
+        candles: dict[datetime, Candle] = {}
+        bad: list[str] = []
+        for row in rows:
+            try:
+                start = datetime.fromtimestamp(int(row["ts"]), IST)
+                if not SESSION_OPEN <= start.time() < SESSION_CLOSE:
+                    continue  # pre-open or after-close trades
+                start -= (start - session_open(start.date())) % FIVE_SLOT
+                over = start + FIVE_SLOT <= self._now
+                if not float(row["v"]):  # nothing traded, or INDmoney left the volume out
+                    if _flat(row):
+                        self.untraded.setdefault(symbol, set()).add((FIVE, start))
+                        continue
+                    if not self.use_moving_without_volume or not over:
+                        continue
+                # While a candle forms its values can briefly disagree. Only its open is used.
+                names = "ohlc" if over else "oooo"
+                candle = make_candle(start, Timeframe.M15, *(str(row[name]) for name in names))
+                candle = replace(candle, end=start + FIVE_SLOT)
+                if start in candles:
+                    raise ValueError(f"two candles for {start:%d %b %Y %H:%M}")
+            except (KeyError, TypeError, OverflowError, OSError):
+                bad.append("a value is missing or invalid")
+            except ValueError as error:
+                bad.append(str(error))
+            else:
+                candles[start] = candle
+        if bad:
+            self.problems.append(
+                f"{symbol}: {len(bad)} 5-minute candle(s) from INDmoney "
+                f"could not be used, first: {bad[0]}.")
+        return [candles[start] for start in sorted(candles)]
 
     def _answer(self, body: bytes) -> tuple[dict, list]:
         try:

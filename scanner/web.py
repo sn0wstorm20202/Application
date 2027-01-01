@@ -54,7 +54,7 @@ IPO_DATA_OLD = timedelta(minutes=45)
 RUPEES_PER_CRORE = Decimal(10_000_000)
 ANCHOR_URL = "https://nsearchives.nseindia.com/content/ipo/ANCHOR_{}.zip"
 # The addresses of the cup and handle strategy: only these words can become part of a path.
-CUP_BOOK = r"(FINAL|RAW)/(DAILY|HOUR|QUARTER)"
+CUP_BOOK = r"(FINAL|RAW)/(DAILY|HOUR|QUARTER|FIVE)"
 CUP_VIEW = re.compile(rf"/api/cup/view/{CUP_BOOK}/(live|setups|portfolio|backtest)")
 CUP_NOW = re.compile(rf"/api/cup/now/{CUP_BOOK}")
 CUP_DETAILS = re.compile(rf"/api/cup/details/{CUP_BOOK}/(paper|backtest)/([^/]+)")

@@ -1,4 +1,4 @@
-"""BACKTEST: both versions on the three charts, as check.py of the pack calls the rules."""
+"""BACKTEST: both versions on the four charts, as check.py of the pack calls the rules."""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def run(folder: Path, daily: R.Market, state: dict, now: datetime,
             continue
         q = daily
         if chart != "DAILY":
-            key = "hour" if chart == "HOUR" else "quarter"
+            key = files.key_of(chart)
             if not state.get(key):
                 continue
             candles = store.load_candles(folder, state[key])
@@ -135,7 +135,8 @@ def run(folder: Path, daily: R.Market, state: dict, now: datetime,
             candles = R.until(candles, through * 10000 + 2359)
             q = R.intraday(daily, books.FRAMES[chart], candles)
             del candles
-            candles_end = max(candles_end or 0, int(q.days[-1]))
+            end = words.candle_over(int(q.days[-1]), chart)
+            candles_end = max(candles_end or end, end)
         for version in files.VERSIONS:
             result, rows, details = _one(q, daily, version, chart, names)
             results[(version, chart)] = result
@@ -147,7 +148,7 @@ def run(folder: Path, daily: R.Market, state: dict, now: datetime,
         del q
     head = (f"Run on {now:%d %b %Y %H:%M}. Prices up to {words.date(int(daily.days[-1]))}")
     if candles_end:
-        head += f", candles up to {words.candle_end(candles_end, 'QUARTER')}"
+        head += f", candles up to {candles_end:%d %b %Y, %H:%M}"
     for version, chart in results:
         view = words.backtest_view(version, chart, results, head + ".", names)
         files.write(files.view(folder, version, chart, "backtest.json"), words.dump(view))

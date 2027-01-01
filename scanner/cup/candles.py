@@ -1,4 +1,4 @@
-"""The stored candles of 1 HOUR and 15 MIN in the evening job: new days, second answers and
+"""The stored candles of 5 MIN, 15 MIN and 1 HOUR in the evening job: new days, second answers and
 histories, each day checked against NSE's high and low, and never across a gap.
 
 A stock's candles "reach" a day if NSE has no row of that stock between its last stored candle
@@ -15,11 +15,12 @@ import numpy as np
 
 from scanner.cup import cup_handle_rules as R
 from scanner.cup import files, store
+from scanner.cup.five_minute import together
 from scanner.market import TradingCalendar
 
-KEYS = ("quarter", "hour")  # of the two candle stores in the pointer
-CHARTS = {"quarter": "QUARTER", "hour": "HOUR"}
-LOOK_BACK = {"quarter": 90, "hour": 400}  # calendar days of a new history
+KEYS = tuple(files.KEYS)  # of the three candle stores in the pointer
+CHARTS = files.KEYS
+LOOK_BACK = {"five": 35, "quarter": 90, "hour": 400}  # calendar days of a new history
 FITS = 0.005  # the day's high and low beside NSE's
 NEAR = 0.05
 CHECK_DAYS = 5  # for how many candle days CHECK PRICES stays
@@ -38,7 +39,7 @@ def text_of(day: int) -> str:
 
 
 def waiting_text(day: int) -> str:
-    return f"CHARTS WAITING: 15-minute candles of {text_of(day)} are missing"
+    return f"CHARTS WAITING: 5-minute candles of {text_of(day)} are missing"
 
 
 def latest(m: R.Market) -> dict[str, R.Stock]:
@@ -140,8 +141,8 @@ def add_day(m: R.Market, s: R.Stock, stores: dict, symbol: str, day: int, t: np.
         if not reaches(m, s, candles, symbol, day, quiet):
             continue
         new = (t, p)
-        if key == "hour":
-            new = R.hours({symbol: (t, p)})[symbol]
+        if key != "five":
+            new = together({symbol: new}, files.MINUTES[CHARTS[key]])[symbol]
         _add(candles, symbol, *new)
         added.add(key)
     return added
@@ -209,10 +210,10 @@ def pending(folder: Path, state: dict) -> bool:
     if not files.wanted(folder).exists():
         return True
     new = Path(folder) / "new"
-    if any(new.glob("history/*.json")) or any(new.glob("*-again.json")):
+    if any(new.glob("history/*.json")) or any(map(files.read_day, new.glob("*-again.json"))):
         return True
     days = files.read_json(files.wanted(folder)).get("days", [])
-    return bool(days) and bool(files.read_json(files.new_day(folder, days[0])).get("complete"))
+    return bool(days) and bool(files.read_day(files.new_day(folder, days[0])).get("complete"))
 
 
 def _pending_again(folder: Path) -> dict[int, set[str]]:
@@ -220,8 +221,10 @@ def _pending_again(folder: Path) -> dict[int, set[str]]:
     return {int(day): set(symbols) for day, symbols in found.items()}
 
 
-def take(folder: Path, m: R.Market, state: dict, holidays: set[date]) -> tuple[dict, list[Path]]:
-    """Add what the app fetched and save both stores under a new number.
+def take(folder: Path, m: R.Market, state: dict, holidays: set[date],
+         partial: bool = False) -> tuple[dict, list[Path]]:
+    """Add what the app fetched and save the stores that changed under a new number.
+    While `partial` (5-minute histories are still to be asked) `five_ready` is not set.
 
     Returns the symbols that are asked once more, by day, and the files that are used up.
     """
@@ -251,7 +254,7 @@ def take(folder: Path, m: R.Market, state: dict, holidays: set[date]) -> tuple[d
     # The second answers first, as later days can only follow them.
     for day in sorted(again):
         path = files.again(folder, day)
-        doc = files.read_json(path)
+        doc = files.read_day(path)  # {} for one of 15-minute candles: it is asked for again
         if not path.exists():
             continue
         for symbol in sorted(again[day]):
@@ -279,7 +282,7 @@ def take(folder: Path, m: R.Market, state: dict, holidays: set[date]) -> tuple[d
     calendar = TradingCalendar(holidays, set())
     for day in [d for d in m.days.tolist() if d > state["candles_through"]]:
         path = files.new_day(folder, day)
-        doc = files.read_json(path)
+        doc = files.read_day(path)
         if not doc.get("complete"):
             break
         symbols = sorted(set(doc.get("candles", {})) | set(doc.get("failed", {})))
@@ -299,6 +302,9 @@ def take(folder: Path, m: R.Market, state: dict, holidays: set[date]) -> tuple[d
         "candle_check": {day: sorted(checked[day]) for day in keep},
         "no_candles": sorted(quiet),
     }
+    if "five" in stores:
+        new_state["five_ready"] = bool(state.get("five_ready")) or (
+            not partial and _caught_up(m, stocks, stores["five"], through, quiet))
     moved = bool(touched) or any(state.get(k, type(v)()) != v for k, v in new_state.items())
     state.update(new_state)
     if moved:
@@ -308,12 +314,27 @@ def take(folder: Path, m: R.Market, state: dict, holidays: set[date]) -> tuple[d
                 name = f"{key}-{state['run']:05d}"
                 store.save_candles(candles, folder, name)
                 state[key] = name
-        if touched:
+        # Two numbers, so that new 5-minute candles alone do not work the other charts out again.
+        if touched & {"quarter", "hour"}:
             state["candles_run"] = state["run"]
+        if "five" in touched:
+            state["five_run"] = state["run"]
         state["quick"] = None  # until it is built again, also after a crash
         store.save_state(folder, state)
         store.tidy(folder, state)
     return again, used
+
+
+def _caught_up(m: R.Market, stocks: dict, candles: dict, through: int, quiet) -> bool:
+    """True if at least half of the 750 most traded stocks have 5-minute candles that reach
+    `through`. Then the 5 MIN books are made."""
+    last = len(m.days) - 1
+    most = [s for s in stocks.values() if s.day[-1] == last and s.top[-1]]
+    reached = 0
+    for s in most:
+        at = last_day(candles, s.symbol)
+        reached += at is not None and not days_between(m, s, at, through, quiet)
+    return bool(most) and 2 * reached >= len(most)
 
 
 def check_texts(state: dict) -> list[str]:
@@ -325,7 +346,7 @@ def check_texts(state: dict) -> list[str]:
     first, last = text_of(min(found)), text_of(max(found))
     when = first if len(found) == 1 else f"{len(found)} days from {first} to {last}"
     more = f" and {len(symbols) - 20} more" if len(symbols) > 20 else ""
-    return [f"CHECK PRICES: the 15-minute candles of {len(symbols)} stock(s) on {when} do not fit "
+    return [f"CHECK PRICES: the candles of {len(symbols)} stock(s) on {when} do not fit "
             f"NSE's high and low: {', '.join(symbols[:20])}{more}."]
 
 

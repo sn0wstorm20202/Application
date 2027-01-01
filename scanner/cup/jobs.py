@@ -205,10 +205,10 @@ def _behind(run: Run, version: str, chart: str, summary: dict) -> bool:
     """Is there something to work out for this book? A damaged one is only reported."""
     state = run.state
     path = files.book(run.folder, version, chart)
-    if chart != "DAILY" and not state.get("hour" if chart == "HOUR" else "quarter"):
+    if chart != "DAILY" and not state.get(files.key_of(chart)):
         return False
-    if not path.exists():
-        return True
+    if not path.exists():  # the 5 MIN books wait until their candles have caught up
+        return chart != "FIVE" or bool(state.get("five_ready"))
     book = store.read_digest(path)
     if book is None:
         run.problems.append(store.damaged(path, _what(version, chart)))
@@ -218,10 +218,15 @@ def _behind(run: Run, version: str, chart: str, summary: dict) -> bool:
         return True  # the views are not those of this book
     if chart == "DAILY":
         return book["through"] < state["days_through"]
-    if entry.get("candles") != state.get("candles_run"):
+    if entry.get("candles") != _candles_run(state, chart):
         return True  # stored candles that the book has not been worked out on
     return (book["through"] // 10000 < min(state["candles_through"], state["days_through"])
             or any(s["day"] > book["scaled_through"] for s in state["splits"]))
+
+
+def _candles_run(state: dict, chart: str) -> int | None:
+    """The number of the run that last changed the stored candles of a chart."""
+    return state.get("five_run" if chart == "FIVE" else "candles_run")
 
 
 def _what(version: str, chart: str) -> str:
@@ -283,7 +288,7 @@ def _one_book(run: Run, daily: R.Market, q: R.Market, version: str, chart: str,
         q, daily, s, x, i, bool(up[s.day[i]])))
     summary[f"{version}-{chart}"] = {
         "count": lists.count(groups), "upto": words.upto(page), "through": book["through"],
-        "book": _checksum(path), "candles": state.get("candles_run"),
+        "book": _checksum(path), "candles": _candles_run(state, chart),
         "left": sorted(out), "problems": _problems_of(book)}
     files.write(files.summary(run.folder), _pretty(summary))
     print(f"{_what(version, chart)}: up to {words.upto(page)}, {len(book['trades'])} trades, "
@@ -292,12 +297,12 @@ def _one_book(run: Run, daily: R.Market, q: R.Market, version: str, chart: str,
 
 def short_charts(run: Run, daily: R.Market, todo: list, holidays: set[date],
                  summary: dict) -> None:
-    """The books of 1 HOUR and 15 MIN from the stored candles, one chart in memory at a time."""
-    for chart in ("HOUR", "QUARTER"):
+    """The books of the short charts from the stored candles, one chart in memory at a time."""
+    for chart in ("HOUR", "QUARTER", "FIVE"):
         versions = [v for v, c in todo if c == chart]
         if not versions:
             continue
-        key = "hour" if chart == "HOUR" else "quarter"
+        key = files.key_of(chart)
         stored = store.load_candles(run.folder, run.state[key])
         q = R.intraday(daily, books.FRAMES[chart], stored)
         del stored
@@ -314,19 +319,28 @@ def _set_up(run: Run, pack: Path) -> None:
     run.state = store.load_state(run.folder)
 
 
-def _evening(run: Run, get: nse.Get, pack: Path, holidays: set[date]) -> None:
+def _evening(run: Run, get: nse.Get, pack: Path, holidays: set[date], partial: bool) -> None:
     run.state = store.load_state(run.folder)
     store.tidy(run.folder, run.state)
     if run.state is None:
         _set_up(run, pack)
     state = run.state
+    five = pack / store.CANDLE_FOLDERS["five"]
+    adopt = not state.get("five") and five.is_dir()  # an installation without 5-minute candles
+    if adopt:
+        why = store.unreadable(five)
+        if why:
+            adopt = False
+            run.problems.append(f"5 MIN is NOT SET UP: {five} cannot be read ({why}).")
     new, closed = _new_days(run, get, holidays)
     if closed:
         state["closed"] = sorted(set(state["closed"]) | set(closed))
     summary = files.read_json(files.summary(run.folder))
     todo = [(v, c) for c in files.CHARTS for v in files.VERSIONS if _behind(run, v, c, summary)]
-    short = bool(state.get("quarter") or state.get("hour"))
-    if not new and not todo and not (short and candles.pending(run.folder, state)):
+    short = any(state.get(key) for key in files.KEYS)
+    # The first filling of 5 MIN may have been held back by a job that ran during the catch-up.
+    held = not partial and bool(state.get("five")) and not state.get("five_ready")
+    if not (new or todo or adopt or held or (short and candles.pending(run.folder, state))):
         if closed:
             store.save_state(run.folder, state)
         _report(run, summary)
@@ -359,15 +373,17 @@ def _evening(run: Run, get: nse.Get, pack: Path, holidays: set[date]) -> None:
         R.prepare(m)
         if closed:
             store.save_state(run.folder, state)
+    if adopt:  # after the new days, so that `m` has every split and new symbol
+        store.adopt_five(m, run.folder, state, pack)
     for version, chart in todo:
         if chart == "DAILY":
             _one_book(run, m, m, version, chart, holidays, summary)
-    if not (state.get("quarter") or state.get("hour")):
+    if not any(state.get(key) for key in files.KEYS):
         _report(run, summary)
         return
-    again, used = candles.take(run.folder, m, state, holidays)
+    again, used = candles.take(run.folder, m, state, holidays, partial)
     todo = [(v, c) for v, c in todo if c != "DAILY"]
-    todo += [(v, c) for c in ("HOUR", "QUARTER") for v in files.VERSIONS
+    todo += [(v, c) for c in ("HOUR", "QUARTER", "FIVE") for v in files.VERSIONS
              if (v, c) not in todo and _behind(run, v, c, summary)]
     short_charts(run, m, todo, holidays, summary)
     _quick(run, m, again, used)
@@ -418,11 +434,15 @@ def _report(run: Run, summary: dict) -> None:
 
 
 def evening(folder: Path, clock: Callable[[], datetime], get: nse.Get = nse.get,
-            pack: Path | None = None, holidays: set[date] | None = None) -> int:
-    """Add the new days from NSE and work out the books and views. 0 done or waiting."""
+            pack: Path | None = None, holidays: set[date] | None = None,
+            partial: bool = False) -> int:
+    """Add the new days from NSE and work out the books and views. 0 done or waiting.
+
+    `partial`: the app has histories of 5-minute candles that it has not asked yet."""
     pack = store.pack_path() if pack is None else Path(pack)
     holidays = set() if holidays is None else holidays
-    return _job("evening", folder, clock, lambda run: _evening(run, get, pack, holidays))
+    return _job("evening", folder, clock,
+                lambda run: _evening(run, get, pack, holidays, partial))
 
 
 # ---------------------------------------------------------------- the chart update
@@ -461,26 +481,24 @@ def _today(daily: R.Market, doc: dict, followed: set[str], upto: int) -> tuple[d
     return found, missing
 
 
-def _whole_hours(built: dict, today: dict, missing: dict, upto: int) -> dict:
-    """Only the hours that are over and whose quarters are all there."""
+def _whole(found: dict, minutes: int, missing: dict, upto: int) -> dict:
+    """Candles of `minutes` from today's 5-minute ones: only those that are over and whose slots
+    are all there or had no trades."""
     slots = files.slots(upto // 10000)
     out = {}
-    for symbol, (t, p) in built.items():
-        if symbol not in today:
-            continue
+    for symbol, (t, p) in candles.together(found, minutes).items():
         keep = []
         for at in t.tolist():
-            quarters = slots[(at % 10000 // 100 - 9) * 4:][:4]
-            end = quarters[-1]
+            end = slots[slots.index(at):][:minutes // 5][-1]  # its last 5-minute slot
             keep.append(end <= upto and end < missing.get(symbol, end + 1))
         if any(keep):
             out[symbol] = t[keep], p[:, keep]
     return out
 
 
-def _update(run: Run, upto: int, holidays: set[date], hours: Callable) -> None:
+def _update(run: Run, upto: int, holidays: set[date]) -> None:
     state = run.state
-    if not (state.get("quick") and (state.get("quarter") or state.get("hour"))):
+    if not (state.get("quick") and any(state.get(key) for key in files.KEYS)):
         print("There are no candles for the short charts yet.")
         return
     day = upto // 10000
@@ -505,7 +523,7 @@ def _update(run: Run, upto: int, holidays: set[date], hours: Callable) -> None:
         print(run.charts_waiting)
         return
     path = files.new_day(run.folder, day)
-    doc = files.read_json(path)
+    doc = files.read_day(path)
     if not doc:
         print("There are no candles of that day yet.")
         return
@@ -529,57 +547,75 @@ def _update(run: Run, upto: int, holidays: set[date], hours: Callable) -> None:
                 if not LOW_OPEN <= ratio <= HIGH_OPEN:
                     why[symbol] = "today's open is far from the last close"
     today = {s: v for s, v in today.items() if s not in why}
-    left = dict(why)
+
+    slots = files.slots(day)
+    done = sum(slot <= upto for slot in slots)
+    quarter_over = done % 3 == 0
+    quarter_end = slots[done // 3 * 3 - 1] if done >= 3 else 0  # of the last whole quarter
+    # "five" has its own left-out stocks; "old" is the one set of 1 HOUR and 15 MIN.
+    left = {"five": dict(why), "old": dict(why)}
+    paths = {key: {v: files.book(run.folder, v, chart) for v in files.VERSIONS}
+             for key, chart in files.KEYS.items()}
+    there = {key: [v for v in files.VERSIONS if paths[key][v].exists()]  # an update creates none
+             for key in files.KEYS}
     newer: dict[str, dict] = {}  # key -> today's candles of the stocks that reach today
-    for key, old in kept.items():
+    for key, chart in files.KEYS.items():  # 5 MIN first: its deadline is the nearest
+        if key not in kept or not there[key]:
+            continue
+        old, out = kept[key], left["five" if key == "five" else "old"]
         new = {}
         for symbol in followed - set(why):
             s = stocks.get(symbol)
             if s is None or not candles.reaches(daily, s, old, symbol, day, quiet):
                 if candles.last_day(old, symbol) != day:
-                    left[symbol] = "candles of earlier days are missing"
+                    out[symbol] = "candles of earlier days are missing"
             elif symbol in today:
                 new[symbol] = today[symbol]
-        if key == "hour":
-            new = _whole_hours(hours(new), new, missing, upto)
+        if key != "five":
+            new = _whole(new, files.MINUTES[chart], missing, upto)
         newer[key] = new
     for symbol, slot in missing.items():
         reason = doc.get("failed", {}).get(symbol)
         at = f"candles are missing from {slot % 10000 // 100:02d}:{slot % 100:02d}"
-        left.setdefault(symbol, reason if reason and symbol not in today else at)
-    if left:
-        names = [f"{s} ({left[s]})" for s in sorted(left)]
-        more = f" and {len(names) - 20} more" if len(names) > 20 else ""
-        run.update_problems.append(
-            f"{len(names)} stock(s) are left out of the 1 HOUR and 15 MIN lists: "
-            f"{', '.join(names[:20])}{more}.")
+        text = reason if reason and symbol not in today else at
+        left["five"].setdefault(symbol, text)
+        if slot <= quarter_end:
+            left["old"].setdefault(symbol, text)
+    for name, charts, shown in (("five", "5 MIN", "five" in newer),
+                                ("old", "1 HOUR and 15 MIN", True)):
+        out = left[name]
+        if out and shown:
+            names = [f"{s} ({out[s]})" for s in sorted(out)]
+            more = f" and {len(names) - 20} more" if len(names) > 20 else ""
+            run.update_problems.append(
+                f"{len(names)} stock(s) are left out of the {charts} lists: "
+                f"{', '.join(names[:20])}{more}.")
 
     summary = files.read_json(files.summary(run.folder))
-    for key, chart in (("quarter", "QUARTER"), ("hour", "HOUR")):
-        if key not in kept:
+    for key, chart in files.KEYS.items():
+        if key not in newer:
             continue
-        paths = {v: files.book(run.folder, v, chart) for v in files.VERSIONS}
-        there = [v for v in files.VERSIONS if paths[v].exists()]  # an update creates no book
-        if chart == "HOUR":  # a new whole hour, or other stocks are left out than in its lists
+        versions, out = there[key], left["five" if key == "five" else "old"]
+        if key != "five":  # a new whole candle, or other stocks are left out than in its lists
             newest = max((int(t[-1]) for t, _ in newer[key].values()), default=0)
             last = max([newest, *(int(t[-1]) for t, _ in kept[key].values())])
-            through = {v: (store.read_digest(paths[v]) or {"through": 0})["through"]
-                       for v in there}
-            there = [v for v in there
-                     if through[v] < newest or (through[v] <= last and sorted(left)
-                         != summary.get(f"{v}-{chart}", {}).get("left", []))]
-        if not there:
+            through = {v: (store.read_digest(paths[key][v]) or {"through": 0})["through"]
+                       for v in versions}
+            versions = [v for v in versions
+                        if through[v] < newest or (quarter_over and through[v] <= last
+                            and sorted(out) != summary.get(f"{v}-{chart}", {}).get("left", []))]
+        if not versions:
             continue
         market = quick.intraday(daily, books.FRAMES[chart],
                                 R.add_candles(kept[key], newer[key]), peaks[key])
-        for version in there:
-            _one_book(run, daily, market, version, chart, holidays, summary, frozenset(left))
+        for version in versions:
+            _one_book(run, daily, market, version, chart, holidays, summary, frozenset(out))
         del market
 
 
 def update(folder: Path, clock: Callable[[], datetime], upto: int,
-           holidays: set[date] | None = None, hours: Callable = R.hours) -> int:
-    """The short charts with today's candles up to the one that starts at `upto`."""
+           holidays: set[date] | None = None) -> int:
+    """The short charts with today's candles up to the 5-minute one that starts at `upto`."""
     holidays = set() if holidays is None else holidays
 
     def work(run: Run) -> None:
@@ -588,7 +624,7 @@ def update(folder: Path, clock: Callable[[], datetime], upto: int,
         if run.state is None:
             raise store.Damaged("NOT SET UP: run the evening update first.")
         store.tidy(run.folder, run.state)
-        _update(run, upto, holidays, hours)
+        _update(run, upto, holidays)
 
     return _job("update", folder, clock, work, keep=True)
 

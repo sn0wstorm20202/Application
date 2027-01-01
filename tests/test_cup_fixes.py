@@ -15,14 +15,15 @@ import numpy as np
 import pytest
 from cup_helpers import (
     HANDLE, RIM, SIGNAL, FakeCandles, Short, World, aggregate, bars, cup, day_file,
-    history_candles, index_value, market, rows, rows_of, setup, signal_today, stocks, weekdays,
+    five_rows, history_candles, index_value, market, quarter_rows, rows, rows_of, setup,
+    signal_today, stocks, weekdays,
 )
 from test_cup_review import HourCup, ticking
 
 from scanner import history
 from scanner.cup import app, books, candles, events, files, jobs, lists, quick, store
 from scanner.cup import cup_handle_rules as R
-from scanner.cup.feed import CupFeed
+from scanner.cup.feed import FIVE, CupFeed
 from scanner.feed import FeedDown
 from scanner.indmoney import IndmoneyFeed, Quote
 from scanner.market import IST, Timeframe
@@ -63,7 +64,7 @@ def test_events_and_records_have_the_time_of_saving(tmp_path, monkeypatch):
     before = {e["id"] for e in world.events()}
     world.file(RIM, 3)
     now = ticking(monkeypatch, datetime(*world.today.timetuple()[:3], 10, 14, 58, tzinfo=IST), 5)
-    assert jobs.update(world.folder, lambda: now[0], files.slots(int(f"{world.today:%Y%m%d}"))[2],
+    assert jobs.update(world.folder, lambda: now[0], files.slots(int(f"{world.today:%Y%m%d}"))[8],
                        set()) == 0
     saved = world.trade("FINAL", "QUARTER")["saved_at"]
     assert saved.endswith("10:15:03+05:30")
@@ -116,9 +117,9 @@ def test_a_left_out_stock_comes_back_without_new_events(tmp_path):
 # ---------------------------------------------------------------- volume 0
 
 
-def answer(day: date, candles: list[tuple], empty: set[int]) -> list[list[int]]:
+def answer(day: date, candles: list[tuple], empty: set[int], make=five_rows) -> list[list[int]]:
     """The rows INDmoney sends, with volume 0 in the slots `empty`."""
-    return [[*r, 0] if i in empty else r for i, r in enumerate(rows(day, candles))]
+    return [[*r, 0] if i in empty else r for i, r in enumerate(make(day, candles))]
 
 
 def test_candles_with_volume_0_and_moving_prices(tmp_path):
@@ -126,17 +127,17 @@ def test_candles_with_volume_0_and_moving_prices(tmp_path):
     slots = files.slots(20260630)
     moving, flat = (10.0, 11.0, 9.0, 10.5), (10.5, 10.5, 10.5, 10.5)
     found = answer(day, [moving, moving, flat, moving, moving], {1, 2, 4})
-    api = FakeCandles(["A"], {("A", "15minute"): found, ("A", "60minute"): found[:3]})
-    now = datetime(2026, 6, 30, 10, 20, tzinfo=IST)  # the fifth candle is still running
+    api = FakeCandles(["A"], {("A", "5minute"): found})
+    now = datetime(2026, 6, 30, 9, 37, tzinfo=IST)  # the fifth candle is still running
     start = now.replace(hour=0, minute=0)
     feed = CupFeed(tmp_path, now, fetch=api, token="t")
-    got = feed.batch(M15, ["A"], start, now)["A"]
+    got = feed.batch(FIVE, ["A"], start, now)["A"]
     assert got == [found[0], found[1][:5], found[3]]
-    assert feed.untraded_of("A", M15) == {slots[2]}
+    assert feed.untraded_of("A", FIVE) == {slots[2]}
 
     # 1 hour: the 12:15 candle is still running at 12:20.
     hourly = [[202606300915 + 100 * i, *r[1:]] for i, r in
-              enumerate(answer(day, [moving, flat, moving, moving], {0, 1, 2, 3}))]
+              enumerate(answer(day, [moving, flat, moving, moving], {0, 1, 2, 3}, quarter_rows))]
     later = now.replace(hour=12)
     feed = CupFeed(tmp_path, later, fetch=FakeCandles(["A"], {("A", "60minute"): hourly}),
                    token="t")
@@ -149,32 +150,38 @@ def test_candles_with_volume_0_and_moving_prices(tmp_path):
             "c": r[4] / 100, "v": r[5] if len(r) > 5 else 100} for r in candles]
 
     ipo = IndmoneyFeed(tmp_path, later, fetch=api, token="t")
-    assert [c.start.minute for c in ipo._candles("A", M15, sent(found[:4]))] == [15, 0]
+    quarters = answer(day, [moving, moving, flat, moving, moving], {1, 2, 4}, quarter_rows)
+    assert [c.start.minute for c in ipo._candles("A", M15, sent(quarters[:4]))] == [15, 0]
     assert ipo._candles("A", H1, sent(hourly)) == [] and ipo.problems == []
-    assert {int(f"{at:%Y%m%d%H%M}") for _, at in ipo.untraded["A"]} == {slots[2], hourly[1][0]}
+    assert {int(f"{at:%Y%m%d%H%M}") for _, at in ipo.untraded["A"]} == {
+        files.slots(20260630, 15)[2], hourly[1][0]}
 
 
-def test_a_stock_with_such_candles_is_not_left_out_and_its_hour_is_built(tmp_path):
+def test_a_stock_with_such_candles_is_not_left_out_and_its_hour_is_built(tmp_path, monkeypatch):
     world = Short(tmp_path, [signal_today()])
     assert world.run(RIM - 1) == 0
     day = world.today
-    charts = {("CUPCO", "15minute"): answer(day, world.quarters("CUPCO", RIM)[:4], {0, 1, 3})}
+    empty = {3 * quarter + i for quarter in (0, 1, 3) for i in range(3)}
+    charts = {("CUPCO", "5minute"): answer(day, world.quarters("CUPCO", RIM)[:4], empty, rows)}
     for name in ("AAA", "BBB"):
-        charts[name, "15minute"] = rows(day, world.quarters(name, RIM)[:4])
+        charts[name, "5minute"] = rows(day, world.quarters(name, RIM)[:4])
     names = ["CUPCO", "AAA", "BBB"]
     now = datetime(day.year, day.month, day.day, 10, 15, 25, tzinfo=IST)
     feed = CupFeed(tmp_path / "feed", now, fetch=FakeCandles(names, charts), token="t")
-    got = feed.batch(M15, names, now.replace(hour=0), now)
+    got = feed.batch(FIVE, names, now.replace(hour=0), now)
     day_file(world.folder, day, got,
-             {n: sorted(feed.untraded_of(n, M15)) for n in names})
+             {n: sorted(feed.untraded_of(n, FIVE)) for n in names})
     built: dict = {}
+    real = candles.together
 
-    def hours(quarters: dict) -> dict:
-        found = R.hours(quarters)
-        built.update(found)
-        return found
+    def together(found: dict, minutes: int) -> dict:
+        made = real(found, minutes)
+        if minutes == 60:
+            built.update(made)
+        return made
 
-    assert world.update(RIM, 3, hours=hours) == 0
+    monkeypatch.setattr(candles, "together", together)
+    assert world.update(RIM, 3) == 0
     assert not any("CUPCO" in p for p in world.json("status.json")["update_problems"])
     first = aggregate(world.quarters("CUPCO", RIM)[:4])
     assert built["CUPCO"][1][:, 0].tolist() == [round(x * 100) for x in first]
@@ -194,7 +201,7 @@ def watched(monkeypatch, old: tuple = ()) -> list[str]:
         real_sync(fd)
 
     def save_state(folder, state):
-        for key in ("prices", "quarter", "hour", "quick"):
+        for key in ("prices", "five", "quarter", "hour", "quick"):
             name = state.get(key)
             if not name or name in old:  # made by the test, not by the job
                 continue
@@ -224,12 +231,13 @@ def test_the_files_of_the_setup_are_flushed_before_the_pointer_is_made(tmp_path,
     (pack / store.PRICES_FOLDER).mkdir(parents=True)
     R.save(R.load(world.folder / "prices-00001.npz"), pack / store.PRICES_FOLDER / "all.npz")
     for name, source in store.CANDLE_FOLDERS.items():
-        R.save_candles(R.load_candles(world.folder / f"{name}-00001"), pack / source)
+        kept = "quarter" if name == "five" else name  # this world has no 5-minute store
+        R.save_candles(R.load_candles(world.folder / f"{kept}-00001"), pack / source)
         os.chmod(next((pack / source).iterdir()), 0o444)
     (pack / store.NSE_FOLDER).mkdir()
     seen = watched(monkeypatch)
     store.setup(tmp_path / "data" / "cup", pack)
-    assert seen == ["prices", "quarter", "hour"]
+    assert seen == ["prices", "five", "quarter", "hour"]
 
 
 # ---------------------------------------------------------------- fix round 2: a saved buy
@@ -272,8 +280,10 @@ def answer_of(world: Short, count: int, missing=(), changed: dict | None = None,
             for i, candle in (changed or {}).items():
                 candles[i] = candle
         gone = missing if name == "CUPCO" else ()
-        found[name] = [r for n, r in enumerate(rows(world.today, candles[:count])) if n not in gone]
-    day_file(world.folder, world.today, found, {"CUPCO": [slots[i] for i in missing]},
+        found[name] = [r for n, r in enumerate(rows(world.today, candles[:count]))
+                       if n // 3 not in gone]
+    day_file(world.folder, world.today, found,
+             {"CUPCO": [slot for i in missing for slot in slots[3 * i:3 * i + 3]]},
              complete=complete)
 
 
@@ -283,7 +293,7 @@ def round_of(world: Short, slot: int, **more) -> None:
 
 
 def at_slot(world: Short, slot: int) -> int:
-    return files.slots(int(f"{world.today:%Y%m%d}"))[slot]
+    return files.slots(int(f"{world.today:%Y%m%d}"), 15)[slot]
 
 
 BUY_AT = (101.35, 101.62, 101.08, 101.35)  # a quiet candle after the signal
@@ -747,7 +757,8 @@ def check_chart(world: Short, version: str, slot: int) -> None:
     state = world.state()
     daily, kept, peaks = quick.load(world.folder / state["quick"])
     doc = world.json(f"new/{world.today:%Y%m%d}.json")
-    new = {s: candles.arrays(found) for s, found in doc["candles"].items() if found}
+    new = candles.together(
+        {s: candles.arrays(found) for s, found in doc["candles"].items() if found}, 15)
     m = quick.intraday(daily, R.QUARTER, R.add_candles(kept["quarter"], new), peaks["quarter"])
     always_followed(world.book(version, "QUARTER"), m)
 

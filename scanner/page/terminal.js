@@ -6,7 +6,7 @@ var STALE_MS = 15000;
 var HOLD_KEY = "scanner.hold";  // the only thing the browser remembers
 var CUP_NAME = "CUP AND HANDLE";
 var VERSIONS = [["RAW", "RAW PLAN, NO STOP"], ["FINAL", "FINAL RULES"]];
-var CHARTS = [["QUARTER", "15 MIN"], ["HOUR", "1 HOUR"], ["DAILY", "DAILY"]];
+var CHARTS = [["FIVE", "5 MIN"], ["QUARTER", "15 MIN"], ["HOUR", "1 HOUR"], ["DAILY", "DAILY"]];
 var CUP_TITLES = {"live": "LIVE", "backtest": "BACKTEST", "setups": "TRADE SETUPS - PAPER TRADES",
   "portfolio": "PORTFOLIO - PAPER TRADES"};
 var SHOWN_ROWS = 200;
@@ -1137,14 +1137,15 @@ function cupRules() {
   if (cupVersion === "RAW") {
     return "Two green closes above the line. Buy at the retest. Sell at line + cup depth. No stop.";
   }
-  var stop = {"DAILY": "10", "HOUR": "6", "QUARTER": "3"}[cupChart];
+  var stop = {"DAILY": "10", "HOUR": "6", "QUARTER": "3", "FIVE": "2"}[cupChart];
   return "First green close above the line. Buy at the next open. Stop " + stop
     + "%. Sell after a close below the " + (cupChart === "DAILY" ? "100-day" : "100-candle")
     + " average.";
 }
 
 function cupMessage(marks) {
-  var lines = cupState ? [cupState.message, cupState.working] : [];
+  var book = cupState && cupState.charts[cupBook()];  // an older backend sends no note
+  var lines = cupState ? [book && book.note, cupState.message, cupState.working] : [];
   if (chosen.view !== "backtest") {
     if (marks && marks.on) lines.push("Live prices of " + marks.time + ", provisional.");
     else if (marks && marks.message) lines.push("No live prices: " + marks.message);

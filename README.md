@@ -287,17 +287,18 @@ back in place of `data/paper`.
 
 A second strategy on the page, on NSE's main board. **Paper trades only: nothing is bought or sold
 for real, and the app has no order call.** The exact rules, the data and the results it must give
-are in [CUP-AND-HANDLE.md](CUP-AND-HANDLE.md). It is on the page only with `--live --web`.
+are in [CUP-AND-HANDLE.md](CUP-AND-HANDLE.md), and what differs on the 5 MIN chart is in
+[5-MINUTE.md](5-MINUTE.md). It is on the page only with `--live --web`.
 
 A switch chooses one of two versions, which are counted apart:
 
 - **RAW PLAN, NO STOP:** two green closes above the line, buy at the retest, sell at line + cup depth.
   There is no stop, so single trades can lose almost everything.
 - **FINAL RULES:** the first green close above the line, buy at the next open, stop 10% (1 HOUR 6%,
-  15 MIN 3%), sell after a close below the 100-day (100-candle) average. Only in a rising market and
+  15 MIN 3%, 5 MIN 2%), sell after a close below the 100-day (100-candle) average. Only in a rising market and
   for strong stocks.
 
-A second switch chooses the chart: **15 MIN**, **1 HOUR** or **DAILY**. Each version on each chart has
+A second switch chooses the chart: **5 MIN**, **15 MIN**, **1 HOUR** or **DAILY**. Each version on each chart has
 its own LIVE lists, TRADE SETUPS, PORTFOLIO (an account of Rs 8,00,000 with at most 8 stocks) and
 BACKTEST. A paper trade is Rs 1,00,000 in whole shares, with 0.4% costs. The browser remembers both
 switches.
@@ -306,8 +307,22 @@ switches.
 
 The app reads the price history once from the folder
 `D:\Backktests\Cup and Handle Strategy\7 App prompt\cup-and-handle-app-pack`, or from the folder named
-in `CUP_PACK`. It then works out the trades since 1 January 2026, which takes a few minutes. Without
-that folder the page says `NOT SET UP`.
+in `CUP_PACK`. It then works out the trades since 1 January 2026, which takes a few minutes. 15 MIN
+and 5 MIN start with their first stored candle; on 5 MIN that is 6 October 2026. Without that folder
+the page says `NOT SET UP`.
+
+### Adding 5 MIN to an installation
+
+**Before the first start of this version, copy `data/cup` to a backup folder.**
+
+An installation without 5 MIN gets it by itself; do not set it up again. The next evening job, which
+the app starts at once, reads the 5-minute candles of the folder
+`candles-5-minute-to-31-dec-2026` and applies the splits and new symbols since 31 December 2026. The
+app then asks INDmoney for the days after that date, and when they are there both 5 MIN books are
+worked out from 6 October 2026, all marked `REBUILT`. This needs the token. Until then the page says
+`5 MIN is being set up`, and the other three charts work as before; their books, trades and activity
+are not touched. Without that folder the page says `5 MIN is NOT SET UP` and names it; put the folder
+back and the app sets 5 MIN up by itself.
 
 ### Evening job
 
@@ -326,16 +341,21 @@ It is a process of its own, so it never slows the IPO scan. By hand:
 Without a word it runs the evening job. `morning` reads today's splits, `update` works out the short
 charts from the candles that the app has fetched, and `backtest` does what RUN BACKTEST does.
 
-### 1 HOUR and 15 MIN
+### 5 MIN, 15 MIN and 1 HOUR
 
-After every 15-minute candle the running app asks INDmoney for today's candles, five stocks in one
-request, and then works out the lists. IPO requests always go first. A round is about 175 requests.
-This needs the token (see "Live data from INDmoney"). Without it the two short charts keep their last
-lists with their date, and DAILY goes on. Missed days are fetched first. A stock with missing candles
-is left out of the lists until they are there, and the page names it. `CHARTS WAITING: ...` says what
-is still missing.
+After every 5-minute candle the running app asks INDmoney for today's 5-minute candles, five stocks
+in one request, and then works out the lists. One `5minute` request serves all three charts: the
+15-minute and 1-hour candles are built from the 5-minute ones. IPO requests always go first. A round
+is about 175 requests. 5 MIN is worked out after every round, 15 MIN when a quarter is over and 1 HOUR
+when an hour is over.
 
-INDmoney often sends a candle with moving prices and volume 0; these two charts use it, because its
+This needs the token (see "Live data from INDmoney"). Without it the three short charts keep their
+last lists with their date, and DAILY goes on. Missed days are fetched first. A stock with missing
+candles is left out of the lists until they are there, and the page names it; a quarter or hour counts
+only if all its 5-minute slots are there or had no trades. `CHARTS WAITING: ...` says what is still
+missing.
+
+INDmoney often sends a candle with moving prices and volume 0; these three charts use it, because its
 prices are right and the cup rules use no volume (the IPO strategy still rejects it).
 
 ### LIVE and REBUILT
@@ -355,7 +375,7 @@ Something does not fit, so look at the stock's prices yourself before you believ
 - a new calculation from the prices gives another signal, buy or sale than the saved one (the saved
   one is kept);
 - prices were rescaled and NSE's list gives no reason;
-- a stock's 15-minute candles are more than 0.5% off NSE's high or low of the day, also after they
+- a stock's 5-minute candles are more than 0.5% off NSE's high or low of the day, also after they
   were asked for a second time. This happens for many stocks on a normal day.
 
 The trades stay in the totals at their saved prices.

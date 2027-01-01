@@ -155,7 +155,7 @@ def test_a_round_that_ends_while_the_evening_job_runs_waits_for_it(tmp_path, mon
     world = Short(tmp_path, [signal_today()])
     assert world.run(RIM - 1) == 0
     api = FakeCandles(list(world.stocks), {
-        (n, "15minute"): rows(world.today, world.quarters(n, RIM)) for n in world.stocks})
+        (n, "5minute"): rows(world.today, world.quarters(n, RIM)) for n in world.stocks})
     started = []
 
     def spawn(args, log, env):

@@ -264,7 +264,7 @@ def test_saved_at_is_the_moment_of_saving(tmp_path, monkeypatch, took, mark):
     assert world.run(RIM - 1) == 0
     world.file(RIM, 3)
     now = ticking(monkeypatch, datetime(*world.today.timetuple()[:3], 10, 14, 58, tzinfo=IST), took)
-    upto = files.slots(number(world.today))[2]
+    upto = files.slots(number(world.today))[8]  # the last 5 minutes of the 09:45 quarter
     assert jobs.update(world.folder, lambda: now[0], upto, set()) == 0
     assert world.trade("FINAL", "QUARTER")["mark"] == mark
 

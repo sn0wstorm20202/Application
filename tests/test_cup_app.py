@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from cup_helpers import RIM, FakeCandles, Short, number, rows, signal_today
+from cup_helpers import RIM, FakeCandles, Short, number, quarter_rows, rows, signal_today
 
 from scanner import indmoney
 from scanner.cup import app, files
@@ -116,7 +116,7 @@ class World:
 
 def charts(day: date = DAY, count: int = 25, names=NAMES) -> dict:
     flat = [(100.0, 101.0, 99.0, 100.0)] * count
-    return {(n, "15minute"): rows(day, flat) for n in names}
+    return {(n, "5minute"): rows(day, flat) for n in names}
 
 
 # ---------------------------------------------------------------- which job is next
@@ -349,14 +349,14 @@ def test_the_order_of_the_jobs_and_the_update_after_a_round(tmp_path):
     world = World(tmp_path, "09:30:20", api=FakeCandles(NAMES, charts()))
     world.stored()
     world.rounds()
-    assert world.new()["upto"] == files.slots(TODAY)[0]
+    assert world.new()["upto"] == files.slots(TODAY)[2]
     for name in ("morning", "evening", "update"):
         world.cup.work()
         assert world.jobs.names()[-1] == name
         world.finish()
     world.cup.work()
     assert world.jobs.names() == ["morning", "evening", "update"]
-    assert world.jobs.started[-1][0][1:3] == ["--upto", str(files.slots(TODAY)[0])]
+    assert world.jobs.started[-1][0][1:3] == ["--upto", str(files.slots(TODAY)[2])]
     assert world.cup.start_backtest() == ""
     assert world.cup.start_backtest() == "The backtest is already asked for."
     world.cup.work()
@@ -368,8 +368,8 @@ def test_the_order_of_the_jobs_and_the_update_after_a_round(tmp_path):
 
 
 @pytest.mark.parametrize("now,last", [
-    ("09:30:19", None), ("09:30:20", 915), ("12:15:10", 1145), ("12:15:19", 1145),
-    ("12:15:20", 1200), ("15:30:19", 1500), ("15:30:20", 1515), ("23:00:00", 1515),
+    ("09:20:19", None), ("09:20:20", 915), ("12:15:10", 1205), ("12:15:19", 1205),
+    ("12:15:20", 1210), ("15:30:19", 1520), ("15:30:20", 1525), ("23:00:00", 1525),
 ])
 def test_a_candle_is_asked_20_seconds_after_its_end(now, last):
     found = files.last_candle(at(now))
@@ -380,16 +380,16 @@ def test_a_round_asks_five_at_a_time_and_writes_the_file(tmp_path):
     world = World(tmp_path, "12:15:10", api=FakeCandles(NAMES, charts()))
     world.stored()
     assert world.rounds() == 3  # 12 symbols
-    asked = world.api.asked("/15minute")
+    asked = world.api.asked("/5minute")
     assert [q["scrip-codes"].count(",") + 1 for q in asked] == [5, 5, 2]
     assert int(asked[0]["start_time"]) == int(at("00:00:00").timestamp() * 1000)
     doc = world.new()
-    assert doc["upto"] % 10000 == 1145 and not doc["complete"]  # the 12:00 candle is not final
-    assert [r[0] % 10000 for r in doc["candles"]["S00"]][-1] == 1145
+    assert doc["upto"] % 10000 == 1205 and not doc["complete"]  # the 12:10 candle is not final
+    assert [r[0] % 10000 for r in doc["candles"]["S00"]][-1] == 1205
     assert world.cup._upto == doc["upto"]
     world.now = at("12:15:20")
     assert world.rounds() == 3
-    assert world.new()["upto"] % 10000 == 1200
+    assert world.new()["upto"] % 10000 == 1210
     assert world.rounds() == 0
 
 
@@ -399,17 +399,17 @@ def test_the_next_candle_ends_before_the_round_is_done(tmp_path):
     assert world.cup.fetch()  # the first five
     world.now = at("12:30:20")
     assert world.cup.fetch()
-    assert world.new()["upto"] % 10000 == 1200  # what was there, for an update
-    assert world.api.asked("/15minute")[1]["scrip-codes"].startswith("NSE_6,")  # oldest first
+    assert world.new()["upto"] % 10000 == 1210  # what was there, for an update
+    assert world.api.asked("/5minute")[1]["scrip-codes"].startswith("NSE_6,")  # oldest first
     world.rounds()
-    assert world.new()["upto"] % 10000 == 1215
-    assert all(rows_[-1][0] % 10000 == 1215 for rows_ in world.new()["candles"].values())
+    assert world.new()["upto"] % 10000 == 1225
+    assert all(rows_[-1][0] % 10000 == 1225 for rows_ in world.new()["candles"].values())
 
 
 def test_a_single_missing_slot_counts_as_no_trades_after_a_second_round(tmp_path):
     found = charts()
-    del found[("S00", "15minute")][5]
-    del found[("S01", "15minute")][5:7]  # two of them: stays missing
+    del found[("S00", "5minute")][5]
+    del found[("S01", "5minute")][5:9]  # four of them: stays missing
     world = World(tmp_path, "12:15:20", api=FakeCandles(NAMES, found))
     world.stored()
     world.rounds()
@@ -427,7 +427,7 @@ def test_the_day_is_complete_after_the_close_and_not_if_most_are_empty(tmp_path)
     api.unserved = {"S03"}
     world.rounds()
     doc = world.new()
-    assert doc["complete"] and doc["upto"] % 10000 == 1515
+    assert doc["complete"] and doc["upto"] % 10000 == 1525
     assert doc["failed"] == {"S03": "INDmoney returned no candles"}
     files.new_day(world.folder, TODAY).unlink()
     api.empty = set(NAMES[:7])
@@ -447,13 +447,13 @@ def test_missing_days_in_windows_of_6_days_and_before_the_rounds(tmp_path):
     world = World(tmp_path, "12:15:20", api=FakeCandles(NAMES, found))
     world.stored(candles=20260617, days=[number(d) for d in days])
     world.rounds()
-    asked = world.api.asked("/15minute")
+    asked = world.api.asked("/5minute")
     spans = [int(q["end_time"]) - int(q["start_time"]) for q in asked]
     assert max(spans) <= 6 * 86_400_000 and len(asked) >= 6
     for d in days:
         doc = world.new(number(d))
-        assert doc["complete"] and len(doc["candles"]["S11"]) == 25
-    assert world.new()["upto"] % 10000 == 1200  # the round came after them
+        assert doc["complete"] and len(doc["candles"]["S11"]) == 75
+    assert world.new()["upto"] % 10000 == 1210  # the round came after them
     first = int(asked[0]["start_time"])
     assert first == int(at("00:00:00", days[0]).timestamp() * 1000)
 
@@ -461,13 +461,14 @@ def test_missing_days_in_windows_of_6_days_and_before_the_rounds(tmp_path):
 def test_second_answers_and_histories(tmp_path):
     old = date(2026, 6, 29)
     found = charts(old)
-    found[("S01", "60minute")] = rows(old, [(1.0, 1.0, 1.0, 1.0)])
+    found[("S01", "15minute")] = quarter_rows(old, [(100.0, 101.0, 99.0, 100.0)] * 25)
+    found[("S01", "60minute")] = quarter_rows(old, [(1.0, 1.0, 1.0, 1.0)])
     world = World(tmp_path, "20:00:00", api=FakeCandles(NAMES, found))
     world.stored(through=TODAY, candles=TODAY, again={str(number(old)): ["S00"]},
                  history={"S01": {"quarter": 20260620, "hour": 20260601}})
     world.rounds()
     again = json.loads(files.again(world.folder, number(old)).read_text("utf-8"))
-    assert list(again["candles"]) == ["S00"] and len(again["candles"]["S00"]) == 25
+    assert list(again["candles"]) == ["S00"] and len(again["candles"]["S00"]) == 75
     history = json.loads(files.history_file(world.folder, "S01").read_text("utf-8"))
     assert (len(history["quarter"]), len(history["hour"])) == (25, 1)
     hours = world.api.asked("/60minute")
@@ -543,14 +544,14 @@ def test_the_turn_of_the_day(tmp_path):
         folder, now, fetch=world.api, token="t", unknown=unknown)
     world.rounds()
     doc = world.new(20260702)
-    assert all(len(found) == 1 for found in doc["candles"].values())
+    assert all(len(found) == 3 for found in doc["candles"].values())
 
 
 def test_rounds_into_an_update_on_a_small_market(tmp_path):
     """The app's file is what the update reads."""
     short = Short(tmp_path, [signal_today()])
     assert short.run(RIM - 1) == 0
-    found = {(n, "15minute"): rows(short.today, short.quarters(n, RIM)[:3]) for n in short.stocks}
+    found = {(n, "5minute"): rows(short.today, short.quarters(n, RIM)[:3]) for n in short.stocks}
     api = FakeCandles(list(short.stocks), found)
     now = datetime.combine(short.today, at("10:00:20").timetz())
     cup = Cup(tmp_path, lambda: now, set(), Jobs(),
@@ -632,6 +633,23 @@ def test_live_prices_only_while_the_page_looks_and_they_change_no_file(tmp_path)
     assert len(api.urls) == calls
 
 
+def test_live_prices_of_many_stocks_are_asked_in_parts(tmp_path):
+    """INDmoney refused one address with 728 shares as too long (HTTP 414, 1 January 2027)."""
+    names = [f"S{i:03}" for i in range(1000)]
+    api = FakeCandles(names)
+    api.quotes = {s: {"live_price": 101, "day_open": 95, "day_high": 102, "day_low": 95,
+                      "prev_close": 90} for s in names}
+    world = World(tmp_path, "12:00:00", api=api)
+    world.stored()
+    rows = {f"{s}~20260101": level("near", symbol=s) for s in names}
+    world.save("views/raw-five-levels.json", {"rows": rows})
+    world.cup.now("RAW", "FIVE")
+    world.cup.quotes()
+    asked = [url for url in api.urls if "/market/quotes/" in url]
+    assert len(asked) == 3 and max(map(len, asked)) < 6000
+    assert set(world.cup.now("RAW", "FIVE")["rows"]) == set(rows)
+
+
 def test_views_details_and_csv(tmp_path):
     world = World(tmp_path)
     world.stored()
@@ -659,7 +677,7 @@ def test_views_details_and_csv(tmp_path):
     (world.folder / "views" / "final-daily-backtest.csv").write_bytes(b"symbol\n")
     assert world.cup.csv("FINAL", "DAILY") == ("cup-final-daily-backtest.csv", b"symbol\n")
     state = world.cup.state()
-    assert state["status"] == "ready" and len(state["charts"]) == 6
+    assert state["status"] == "ready" and len(state["charts"]) == 8
     assert state["charts"]["FINAL-DAILY"]["live"] == ""
 
 

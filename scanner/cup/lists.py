@@ -6,8 +6,9 @@ from datetime import datetime
 
 from scanner.cup import cup_handle_rules as R
 from scanner.cup import books, events, words
+from scanner.cup import five_minute
 
-BACK = {"DAILY": 9, "HOUR": 34, "QUARTER": 49}
+BACK = {"DAILY": 9, "HOUR": 34, "QUARTER": 49, "FIVE": five_minute.BACK}
 RADAR_GROUPS = ("FIRST GREEN CLOSE", "NEAR THE LINE", "RADAR")
 
 

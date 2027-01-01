@@ -76,11 +76,20 @@ def when(at: int | None) -> str | None:
     return f"{date(at // 10000)} {at % 10000 // 100:02d}:{at % 100:02d}"
 
 
-def candle_end(at: int, chart: str) -> str:
+def candle_over(at: int, chart: str) -> datetime:
+    """When the candle that starts at `at` ends, never after the close."""
     start = datetime.strptime(str(at), "%Y%m%d%H%M")
-    end = start + (timedelta(hours=1) if chart == "HOUR" else timedelta(minutes=15))
-    end = min(end, start.replace(hour=15, minute=30))
-    return f"{end:%d %b %Y, %H:%M}"
+    end = start + timedelta(minutes=files.MINUTES[chart])
+    return min(end, start.replace(hour=15, minute=30))
+
+
+def candle_end(at: int, chart: str) -> str:
+    return f"{candle_over(at, chart):%d %b %Y, %H:%M}"
+
+
+def size(x: float) -> str:
+    """A size of a frame as per cent, also with half per cents: 0.035 is 3.5%."""
+    return f"{round(x * 100, 2):g}%"
 
 
 def shares(q: float) -> str:
@@ -224,7 +233,7 @@ def entry(version: str, chart: str, frame: R.Frame, f: dict, rec: dict | None) -
     if version == "FINAL":
         rows = [
             rim,
-            ["Cup depth", f"{depth:.1%} ({frame.depth:.0%} to {frame.deepest:.0%})", "PASSED"],
+            ["Cup depth", f"{depth:.1%} ({size(frame.depth)} to {size(frame.deepest)})", "PASSED"],
             [f"Cup complete: a high at 97% of the line, 20 {u} or more after the rim",
              f"{f['cup_days']} {u} after the rim, on {when(f['done'])}", done],
             [f"Handle ready: a low at or below the line and {frame.dip:g} x the highest price",
@@ -252,7 +261,7 @@ def entry(version: str, chart: str, frame: R.Frame, f: dict, rec: dict | None) -
             ["Handle length", f"{f['handle_days']} {u} (at most 25)",
              _state(failed, "the handle is ")],
             ["Handle low below the line",
-             f"{(line - handle_low) / line:.1%} (at most {frame.handle:.0%})",
+             f"{(line - handle_low) / line:.1%} (at most {size(frame.handle)})",
              _state(failed, "the handle low is more than")],
         ]
         if not signal:  # only the signal day decides
@@ -263,7 +272,7 @@ def entry(version: str, chart: str, frame: R.Frame, f: dict, rec: dict | None) -
         rim,
         ["Line at least 10% below the all-time high",
          f"{1 - line / f['ath_rim']:.1%} below {money(f['ath_rim'])}", "PASSED"],
-        ["Cup depth", f"{depth:.1%} (at least {frame.raw_depth:.0%})", "PASSED"],
+        ["Cup depth", f"{depth:.1%} (at least {size(frame.raw_depth)})", "PASSED"],
         [f"Cup complete: a high at 98% of the line, 30 {u} or more after the rim",
          f"{f['cup_days']} {u} after the rim, on {when(f['done'])}", done],
         [f"Handle formed: a low at or below {frame.raw_dip:g} x the line", ready_text, ready],
@@ -704,7 +713,7 @@ def write_views(folder, p: Page, facts_of) -> None:
 
 # ---------------------------------------------------------------- BACKTEST
 
-CHART_ORDER = ("QUARTER", "HOUR", "DAILY")
+CHART_ORDER = ("FIVE", "QUARTER", "HOUR", "DAILY")
 
 
 def _figure_rows(results: dict, columns: list) -> list:
@@ -789,7 +798,7 @@ def backtest_view(version: str, chart: str, results: dict, head: str, names: dic
     columns = [["FIGURE", ""]] + [[files.NAMES[c], "num"] for c in CHART_ORDER]
     starts = ", ".join(f"{files.NAMES[c]} from {date(results[(version, c)]['start'])}"
                        for c in CHART_ORDER if (version, c) in results)
-    tables.append(table(f"{VERSION_NAMES[version]} ON THE THREE CHARTS", columns, _figure_rows(
+    tables.append(table(f"{VERSION_NAMES[version]} ON THE FOUR CHARTS", columns, _figure_rows(
         results, [(results.get((version, c)), False) for c in CHART_ORDER]), f"{starts}."))
     tables.append(table("BY YEAR OF BUYING", [["YEAR", ""], ["TRADES", "num"], ["WON", "num"],
                                               ["AVERAGE", "gain"]],

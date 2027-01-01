@@ -1,8 +1,10 @@
-"""1 HOUR and 15 MIN on the real price pack, as during 31 December.
+"""5 MIN, 15 MIN and 1 HOUR on the real price pack, as during 31 December.
 
 Its own shared run, so that it may run beside test_cup_pack.py: the stored candles are cut
-before 31 December, the update gets the candles up to 12:00, and in the evening the app's job
-takes in the whole day.
+before 31 December, the update gets the 5-minute candles up to 12:10, and in the evening the
+app's job takes in the whole day. The 15-minute and 1-hour candles that the jobs build from the
+5-minute ones are replaced by the pack's own, so that the expected files of 15 MIN and 1 HOUR
+fit exactly.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from cup_helpers import PACK, day_file, needs_pack
 from test_cup_pack import (
     ROOT, SLUG, crossed, no_internet, read, wanted_crossed, wanted_list, watch_list,
 )
+from scanner.cup.five_minute import FIVE, together
 
 from scanner import history
 from scanner.cup import books, candles, files, jobs, lists, quick, store
@@ -26,11 +29,11 @@ from scanner.market import IST
 pytestmark = needs_pack
 TODAY = 20261231
 CUT = 202612302359
-SHORT = [(v, c) for c in ("HOUR", "QUARTER") for v in files.VERSIONS]
+SHORT = [(v, c) for c in ("HOUR", "QUARTER", "FIVE") for v in files.VERSIONS]
 
 
 def todays(found: dict, upto: int) -> tuple[dict, dict]:
-    """The pack's 15-minute candles of 31 December up to `upto`, as new/<day>.json has them.
+    """The pack's 5-minute candles of 31 December up to `upto`, as new/<day>.json has them.
     A slot that the pack left out had no trades."""
     slots = [s for s in files.slots(TODAY) if s <= upto]
     out, untraded = {}, {}
@@ -45,15 +48,16 @@ def todays(found: dict, upto: int) -> tuple[dict, dict]:
     return out, untraded
 
 
-def pack_hours(found: dict):
-    """In place of R.hours: the pack's own hours up to 11:15."""
-    def build(quarters: dict) -> dict:
-        out = {}
-        for symbol in quarters:
-            if symbol not in found:
+def packs_own(pack: dict):
+    """In place of candles.together: the pack's own candles of 31 December, where it has them."""
+    def build(found: dict, minutes: int) -> dict:
+        own = pack["quarter" if minutes == 15 else "hour"]
+        out = together(found, minutes)
+        for symbol in found:
+            if symbol not in own:
                 continue
-            t, p = found[symbol]
-            k = (t // 10000 == TODAY) & (t <= 202612311115)
+            t, p = own[symbol]
+            k = t // 10000 == TODAY
             if k.any():
                 out[symbol] = t[k], p[:, k]
         return out
@@ -65,7 +69,8 @@ def differences(daily_full: R.Market, stored: dict, daily: R.Market, cut: dict,
                 peaks: dict) -> list:
     """Where the quick file and the whole history give other lists or signals."""
     out = []
-    for key, frame, chart in (("quarter", R.QUARTER, "QUARTER"), ("hour", R.HOUR, "HOUR")):
+    for key, frame, chart in (("five", FIVE, "FIVE"), ("quarter", R.QUARTER, "QUARTER"),
+                              ("hour", R.HOUR, "HOUR")):
         full = R.intraday(daily_full, frame, stored[key])
         small = quick.intraday(daily, frame, cut[key], peaks[key])
         for version in files.VERSIONS:
@@ -118,31 +123,31 @@ def run(tmp_path_factory):
         return differences(daily_full, stored, daily, cut, peaks)
 
     state = store.load_state(folder)
-    found["quick_30"] = compare(state, {"quarter": CUT, "hour": CUT})
+    found["quick_30"] = compare(state, {"five": CUT, "quarter": CUT, "hour": CUT})
     found["quick_1215"] = compare(
-        state, {"quarter": 202612311200, "hour": 202612311115})
+        state, {"five": 202612311210, "quarter": 202612311200, "hour": 202612311115})
 
     morning = folder.parent / "cup-morning"
     shutil.copytree(folder, morning)
-    rows, untraded = todays(pack["quarter"], 202612311200)
+    rows, untraded = todays(pack["five"], 202612311210)
+    patch = pytest.MonkeyPatch()
+    patch.setattr(candles, "together", packs_own(pack))
     for place in (folder, morning):
         day_file(place, datetime(2026, 12, 31).date(), rows, untraded)
         files.write(files.ex_today(place), files.dump({"day": TODAY, "symbols": {}}))
     at = datetime(2026, 12, 31, 12, 15, 25, tzinfo=IST)
-    assert jobs.update(folder, lambda: at, 202612311200, holidays,
-                       pack_hours(pack["hour"])) == 0
+    assert jobs.update(folder, lambda: at, 202612311210, holidays) == 0
     found["live_1215"] = {(v, c): read(folder, f"views/{files.slug(v, c)}-live.json")
                           for v, c in SHORT}
     found["status_1215"] = read(folder, "status.json")
     kept = {p.name: p.read_bytes() for p in (folder / "books").iterdir()}
-    assert jobs.update(folder, lambda: at, 202612311200, holidays,
-                       pack_hours(pack["hour"])) == 0
+    assert jobs.update(folder, lambda: at, 202612311210, holidays) == 0
     found["twice"] = kept == {p.name: p.read_bytes() for p in (folder / "books").iterdir()}
 
     # The evening: NSE's files of the pack, and the whole day of candles.
     shutil.rmtree(folder)
     morning.rename(folder)
-    rows, untraded = todays(pack["quarter"], 202612311515)
+    rows, untraded = todays(pack["five"], 202612311525)
     day = datetime(2026, 12, 31).date()
     day_file(folder, day, rows, untraded, complete=True)
     evening(20, 10)
@@ -152,14 +157,21 @@ def run(tmp_path_factory):
     evening(20, 30)
     found["live_close"] = {(v, c): read(folder, f"views/{files.slug(v, c)}-live.json")
                            for v, c in SHORT}
+    patch.undo()
     found["state"] = history.load(files.store(folder))
     stored = store.load_candles(folder, found["state"]["quarter"])
-    found["behind"] = sorted(s for s in again
-                             if int(stored[s][0][-1]) // 10000 != TODAY)
+    found["behind"] = sorted(s for s in again if s in stored
+                             and int(stored[s][0][-1]) // 10000 != TODAY)
+    of_today = lambda t, p: p[:, t // 10000 == TODAY]
     found["kept_prices"] = all(
-        np.array_equal(stored[s][1][:, stored[s][0] // 10000 == TODAY], np.array(
-            [r[1:] for r in rows[s]]).T) for s in rows if s not in found["behind"]
-        and s in stored)
+        np.array_equal(of_today(*stored[s]), of_today(*pack["quarter"][s])) for s in rows
+        if s not in found["behind"] and s in stored and s in pack["quarter"])
+    fives = store.load_candles(folder, found["state"]["five"])
+    found["behind_five"] = sorted(s for s in again
+                                  if s in fives and int(fives[s][0][-1]) // 10000 != TODAY)
+    found["kept_five"] = all(
+        np.array_equal(of_today(*fives[s]), np.array([r[1:] for r in rows[s]]).T) for s in rows
+        if s not in found["behind_five"] and s in fives)
     return found
 
 
@@ -190,7 +202,7 @@ def test_nothing_is_left_out_at_12_15_and_a_second_update_changes_nothing(run):
 def test_the_evening_takes_in_the_day(run):
     state = run["state"]
     assert (state["days_through"], state["candles_through"]) == (TODAY, TODAY)
-    assert run["again"] and run["kept_prices"]
+    assert run["again"] and run["kept_prices"] and run["kept_five"]
     # the few that are missing a slot and do not fit NSE's high and low are left behind
     assert len(run["behind"]) < 5
 
@@ -202,3 +214,40 @@ def test_the_15_minute_lists_after_the_evening(run, version):
     want = wanted_list(version, tag)
     behind = set(run["behind"])
     assert [r for r in have if r[1] not in behind] == [r for r in want if r[1] not in behind]
+
+
+# ---------------------------------------------------------------- 5 MIN
+
+
+@pytest.mark.parametrize("version", files.VERSIONS)
+def test_the_5_min_watch_lists_at_12_15(run, version):
+    tag = "5-min-31-dec-2026-12-15"
+    assert watch_list(run["live_1215"][(version, "FIVE")]) == wanted_list(version, tag)
+
+
+def test_5_min_just_crossed_at_12_15(run):
+    assert crossed(run["live_1215"][("FINAL", "FIVE")]) == wanted_crossed(
+        "final-signals-just-crossed-5-min-31-dec-2026-12-15.csv")
+
+
+@pytest.mark.parametrize("version", files.VERSIONS)
+def test_the_5_min_lists_after_the_evening(run, version):
+    have = watch_list(run["live_close"][(version, "FIVE")])
+    want = wanted_list(version, "5-min-31-dec-2026-close")
+    behind = set(run["behind_five"])
+    assert len(behind) < 5
+    assert [r for r in have if r[1] not in behind] == [r for r in want if r[1] not in behind]
+
+
+def test_together_gives_the_packs_candles():
+    fives = R.load_candles(PACK / store.CANDLE_FOLDERS["five"])
+    for minutes, key in ((15, "quarter"), (60, "hour")):
+        built = together(fives, minutes)
+        own = R.load_candles(PACK / store.CANDLE_FOLDERS[key])
+        same = []
+        for s in built:
+            if s in own:
+                a = own[s][1][:, np.isin(own[s][0], built[s][0])]
+                b = built[s][1][:, np.isin(built[s][0], own[s][0])]
+                same.append((np.abs(a / b - 1) < .0005).ravel())
+        assert np.concatenate(same).mean() >= .999, minutes

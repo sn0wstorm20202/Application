@@ -357,7 +357,7 @@ def test_one_line_for_the_candles_that_do_not_fit():
         {"candle_check": {str(day): stocks_[:25], str(day + 1): stocks_[10:], str(day - 1): []}})
     names = ", ".join(stocks_[:20])
     assert line == (
-        "CHECK PRICES: the 15-minute candles of 30 stock(s) on 2 days from 30 Dec 2026 to "
+        "CHECK PRICES: the candles of 30 stock(s) on 2 days from 30 Dec 2026 to "
         f"31 Dec 2026 do not fit NSE's high and low: {names} and 10 more.")
     assert candles.check_texts({}) == []
 
@@ -367,3 +367,31 @@ def test_the_stamp_follows_the_file(made):
     assert state["charts"]["FINAL-DAILY"]["live"] and state["charts"]["FINAL-HOUR"]["live"] == ""
     assert state["charts"]["FINAL-DAILY"]["count"] is not None
     assert app.VIEWS == VIEWS
+
+
+def test_the_addresses_of_5_min(made, serve):  # noqa: F811
+    seen = []
+
+    class Asked:
+        def view(self, *a):
+            seen.append(a)
+            return b"{}"
+
+        def now(self, *a):
+            return seen.append(a) or {"on": False}
+
+        def details(self, *a):
+            return seen.append(a) or {"symbol": "X"}
+
+        def csv(self, *a):
+            seen.append(a)
+            return "cup-final-five-backtest.csv", b"symbol\n"
+
+    server = serve(made.monitor(Asked()))
+    for path in ("view/FINAL/FIVE/live", "now/RAW/FIVE",
+                 "details/FINAL/FIVE/paper/CUPCO~202610060915", "backtest/FINAL/FIVE.csv"):
+        assert get(server, f"/api/cup/{path}")[0].status == 200, path
+    assert seen == [("FINAL", "FIVE", "live"), ("RAW", "FIVE"),
+                    ("FINAL", "FIVE", "paper", "CUPCO~202610060915"), ("FINAL", "FIVE")]
+    for path in ("view/FINAL/5/live", "view/FINAL/five/live", "view/FINAL/FIVEX/live"):
+        assert get(server, f"/api/cup/{path}")[0].status == 404, path

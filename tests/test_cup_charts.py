@@ -17,7 +17,7 @@ from cup_helpers import (
 from scanner import history, indmoney
 from scanner.cup import books, candles, files, jobs, ledger, nse, store
 from scanner.cup import cup_handle_rules as R
-from scanner.cup.feed import NO_CANDLES, CupFeed
+from scanner.cup.feed import FIVE, NO_CANDLES, CupFeed
 from scanner.feed import FeedDown
 from scanner.indmoney import LAST, IndmoneyFeed, Limiter
 from scanner.market import IST, Timeframe
@@ -130,22 +130,22 @@ def at(day: date, hhmm: str) -> datetime:
 def test_a_batch_of_five_with_null_errors_and_unknown(tmp_path):
     names = ["A", "B", "C", "D"]
     slots = files.slots(number(END))
-    api = FakeCandles(names, {("A", "15minute"): [
+    api = FakeCandles(names, {("A", "5minute"): [
         [slots[0], 1000, 1100, 900, 1050], [slots[1], 1050, 1050, 1050, 1050, 0],
         [slots[2], 1050, 1200, 1000, 1150]]})
     api.unserved, api.empty = {"B"}, {"C"}
     feed = CupFeed(tmp_path, at(END, "12:00"), fetch=api, token="t")
-    found = feed.batch(M15, ["A", "B", "C", "D", "GONE"], at(END, "00:00"), at(END, "12:00"))
+    found = feed.batch(FIVE, ["A", "B", "C", "D", "GONE"], at(END, "00:00"), at(END, "12:00"))
     assert found["A"] == [[slots[0], 1000, 1100, 900, 1050], [slots[2], 1050, 1200, 1000, 1150]]
-    assert feed.untraded_of("A", M15) == {slots[1]}  # not a flat candle: as measured on the pack
+    assert feed.untraded_of("A", FIVE) == {slots[1]}  # not a flat candle: as measured on the pack
     assert (found["B"], found["C"], found["D"]) == (NO_CANDLES, NO_CANDLES, [])
     assert "not in INDmoney's NSE list" in found["GONE"]
-    (asked,) = api.asked("/15minute")
+    (asked,) = api.asked("/5minute")
     assert asked["scrip-codes"] == "NSE_1,NSE_2,NSE_3,NSE_4"
     with pytest.raises(ValueError):
-        feed.batch(M15, ["A"] * 6, at(END, "00:00"), at(END, "12:00"))
+        feed.batch(FIVE, ["A"] * 6, at(END, "00:00"), at(END, "12:00"))
     with pytest.raises(ValueError):
-        feed.batch(M15, ["A"], at(END - timedelta(days=8), "00:00"), at(END, "12:00"))
+        feed.batch(FIVE, ["A"], at(END - timedelta(days=8), "00:00"), at(END, "12:00"))
 
 
 def test_an_unknown_symbol_is_not_looked_up_again_for_30_minutes(tmp_path):
@@ -246,7 +246,7 @@ def test_never_across_a_gap():
     m, s = flat_market(weekdays(300, END))
     days = weekdays(10, END)
     stored = {"quarter": kept(days[:7])}
-    new = (np.array(files.slots(number(days[9]))), paise([(100.0,) * 4] * 25))
+    new = (np.array(files.slots(number(days[9]))), paise([(100.0,) * 4] * 75))
     assert candles.add_day(m, s, stored, "X", number(days[9]), *new, set()) == set()
     assert candles.reaches(m, s, stored["quarter"], "X", number(days[7]), set())
     assert not candles.reaches(m, s, stored["quarter"], "X", number(days[8]), set())
@@ -259,7 +259,7 @@ def history_rows(days: list[date], missing=(), off=(), scale=100.0) -> list:
     for i, day in enumerate(days):
         if i in missing:
             continue
-        for slot in files.slots(number(day)):
+        for slot in files.slots(number(day), 15):
             price = int(100 * scale * (1.5 if i in off else 1))
             out.append([slot, price, price + 20, price - 20, price])
     return out
@@ -357,7 +357,7 @@ def test_second_question_then_check_prices_or_gap(tmp_path):
     assert wanted(world)["history"]["BBB"] == {"quarter": number(world.days[i - 1]),
                                               "hour": number(world.days[i - 1])}
     status = world.json("status.json")
-    assert any("CHECK PRICES: the 15-minute candles of 1 stock(s)" in p and "AAA" in p
+    assert any("CHECK PRICES: the candles of 1 stock(s)" in p and "AAA" in p
                for p in status["problems"])
     assert not list((world.folder / "new").glob("*.json"))
 
@@ -368,7 +368,7 @@ def test_missing_candle_days_wait_and_are_named(tmp_path):
     evening(world, RIM + 1)  # two price days, no candles
     assert wanted(world)["days"] == [number(world.days[RIM]), number(world.days[RIM + 1])]
     assert world.json("status.json")["charts_waiting"] == (
-        f"CHARTS WAITING: 15-minute candles of {world.days[RIM]:%d %b %Y} are missing")
+        f"CHARTS WAITING: 5-minute candles of {world.days[RIM]:%d %b %Y} are missing")
     world.file(RIM + 1, complete=True)  # the later day alone is not used
     before = snapshot(world.folder)
     evening(world, RIM + 1, "21:00")
@@ -471,7 +471,7 @@ def trade(world: World, chart="QUARTER") -> dict:
 
 
 def test_an_update_saves_the_signal_and_a_second_run_changes_nothing(world):
-    slots = files.slots(number(world.today))
+    slots = files.slots(number(world.today), 15)
     world.file(RIM, 3)
     assert world.update(RIM, 2) == 0
     found = trade(world)
@@ -513,9 +513,9 @@ def test_an_hour_without_all_its_quarters_is_not_used(world):
     world.file(RIM, 12, gaps={"AAA": (5, 6)})
     assert world.update(RIM, 11) == 0
     assert world.book("FINAL", "HOUR")["through"] % 10000 == 1115
-    built = jobs._whole_hours(
-        R.hours({"X": (np.array(files.slots(20260630)[:5]), paise([(1.0,) * 4] * 5))}),
-        {"X": None}, {"X": files.slots(20260630)[5]}, files.slots(20260630)[24])
+    built = jobs._whole(
+        {"X": (np.array(files.slots(20260630)[:15]), paise([(1.0,) * 4] * 15))}, 60,
+        {"X": files.slots(20260630, 15)[5]}, files.slots(20260630)[74])
     assert [int(t) % 10000 for t in built["X"][0]] == [915]
 
 
@@ -551,7 +551,7 @@ def test_charts_wait_for_the_prices_and_the_candles_of_earlier_days(world):
     before = snapshot(world.folder)
     assert world.update(RIM + 1, 2) == 0
     assert world.json("status.json")["charts_waiting"] == (
-        f"CHARTS WAITING: 15-minute candles of {world.today:%d %b %Y} are missing")
+        f"CHARTS WAITING: 5-minute candles of {world.today:%d %b %Y} are missing")
     assert snapshot(world.folder) == before
 
 

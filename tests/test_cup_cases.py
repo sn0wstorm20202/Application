@@ -12,7 +12,7 @@ from cup_helpers import (
 )
 
 from scanner import history, indmoney
-from scanner.cup import books, files, jobs, ledger, nse
+from scanner.cup import books, candles, files, jobs, ledger, nse
 from scanner.cup import cup_handle_rules as R
 from scanner.cup.app import Cup
 from scanner.cup.feed import CupFeed
@@ -269,7 +269,7 @@ def short_world(tmp_path) -> Short:
 
 def todays_candles(world: Short) -> FakeCandles:
     return FakeCandles(list(world.stocks), {
-        (n, "15minute"): rows(world.today, world.quarters(n, RIM)) for n in world.stocks})
+        (n, "5minute"): rows(world.today, world.quarters(n, RIM)) for n in world.stocks})
 
 
 def on(day: date, hhmmss: str) -> datetime:
@@ -283,7 +283,8 @@ def test_without_a_token_the_short_charts_keep_their_lists(tmp_path, monkeypatch
     service = app_of(tmp_path, [on(world.today, "12:15:20")])
     assert service.fetch() is False
     state = service.state()
-    assert state["message"].startswith("1 HOUR and 15 MIN wait for a new INDmoney token: no ")
+    assert state["message"].startswith(
+        "5 MIN, 15 MIN and 1 HOUR wait for a new INDmoney token: no ")
     assert any("new INDmoney token" in p for p in state["problems"])
     assert state["charts"]["FINAL-QUARTER"]["upto"].endswith("15:30")  # of yesterday
     assert service.view("FINAL", "HOUR", "live")
@@ -301,24 +302,29 @@ def test_15_min_at_12_15_10_the_12_00_candle_is_not_final(tmp_path, monkeypatch)
     while service.fetch():
         pass
     path = files.new_day(world.folder, number(world.today))
-    assert files.read_json(path)["upto"] % 10000 == 1145
+    assert files.read_json(path)["upto"] % 10000 == 1205
     now[0] = on(world.today, "12:15:20")  # 20 seconds after its end
     while service.fetch():
         pass
-    assert files.read_json(path)["upto"] % 10000 == 1200
+    assert files.read_json(path)["upto"] % 10000 == 1210
     service.close()
 
 
-def test_1_hour_at_12_30_the_12_15_hour_is_still_running(tmp_path):
+def test_1_hour_at_12_30_the_12_15_hour_is_still_running(tmp_path, monkeypatch):
     world = short_world(tmp_path)
     world.file(RIM, 13)  # up to the 12:15 candle
     seen = []
 
-    def built(quarters):
-        seen.append(R.hours(quarters))
-        return seen[-1]
+    real = candles.together
 
-    assert world.update(RIM, 12, hours=built) == 0  # 12:30
+    def built(found, minutes):
+        made = real(found, minutes)
+        if minutes == 60:
+            seen.append(made)
+        return made
+
+    monkeypatch.setattr(candles, "together", built)
+    assert world.update(RIM, 12) == 0  # 12:30
     assert world.book("FINAL", "HOUR")["through"] % 10000 == 1115
     assert int(seen[0]["AAA"][0][-1]) % 10000 == 1215  # it was built, and left out
 

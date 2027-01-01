@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
                         choices=("evening", "morning", "update", "backtest"))
     parser.add_argument("--data-dir", default="data", help="folder with the data")
     parser.add_argument("--upto", type=_upto, metavar="yyyymmddhhmm",
-                        help="start of the last finished 15-minute candle (update)")
+                        help="start of the last finished 5-minute candle (update)")
     args = parser.parse_args(argv)
     folder = Path(args.data_dir) / files.FOLDER
 
@@ -44,10 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         print(problem.encode("ascii", "replace").decode())
     if args.job == "evening":
-        return jobs.evening(folder, clock, holidays=holidays)
+        return jobs.evening(folder, clock, holidays=holidays,
+                            partial=os.environ.get(files.PARTIAL) == "1")
     upto = args.upto or files.last_candle(clock())
     if upto is None:
-        print("No 15-minute candle of today is finished yet.")
+        print("No 5-minute candle of today is finished yet.")
         return jobs.DONE
     return jobs.update(folder, clock, upto, holidays)
 

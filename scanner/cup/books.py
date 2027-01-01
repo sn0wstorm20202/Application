@@ -15,11 +15,12 @@ from math import floor
 import numpy as np
 
 from scanner.cup import cup_handle_rules as R
-from scanner.cup import events, words
+from scanner.cup import events, files, words
+from scanner.cup.five_minute import FIVE
 from scanner.market import IST
 
-FRAMES = {"DAILY": R.DAILY, "HOUR": R.HOUR, "QUARTER": R.QUARTER}
-START = 20260101  # of the paper trades; 15 MIN starts with its first candle
+FRAMES = {"DAILY": R.DAILY, "HOUR": R.HOUR, "QUARTER": R.QUARTER, "FIVE": FIVE}
+START = 20260101  # of the paper trades; 15 MIN and 5 MIN start with their first candle
 EARLY = time(9, 0)  # a daily signal saved before this on the buy day is LIVE
 CAPITAL = float(R.PLACES * R.ONE_LAKH)
 STOPPED_AFTER = 10  # trading days without a candle
@@ -72,9 +73,10 @@ def deadline(chart: str, at: int, next_day: NextDay) -> datetime:
     """A signal of time `at` is LIVE if it was saved before this."""
     if chart == "DAILY":
         return moment(next_day(at), EARLY)
-    length = timedelta(hours=1) if chart == "HOUR" else timedelta(minutes=15)
+    length = timedelta(minutes=files.MINUTES[chart])
+    final = time(15, 25) if chart == "FIVE" else time(15, 15)  # the start of the last candle
     start = moment(at // 10000, time(at % 10000 // 100, at % 100))
-    if start.time() >= time(15, 15):
+    if start.time() >= final:
         start = moment(next_day(at // 10000), time(9, 15))
     else:
         start += length
@@ -403,7 +405,7 @@ def _belongs(m: R.Market, t: R.Trade, start: int) -> bool:
 
 def new_book(m: R.Market, version: str, now: datetime, through: int) -> Book:
     chart = chart_of(m)
-    start = START if chart != "QUARTER" else day_of(int(m.days[0]))
+    start = day_of(int(m.days[0])) if chart in ("QUARTER", "FIVE") else START
     first = start * 10000 if chart != "DAILY" else start
     return {"format": 1, "version": version, "chart": chart, "start": start,
             "filled_at": now.isoformat(), "filled_through": int(m.days[-1]),

@@ -1,6 +1,6 @@
 """quick-*.npz: what a chart update needs, without the whole price history.
 
-The candles of both short charts, cut to the newest ones, and of the daily market only what
+The candles of the short charts, cut to the newest ones, and of the daily market only what
 R.intraday and the views use.
 """
 
@@ -113,7 +113,7 @@ def load(path: Path) -> tuple[R.Market, dict, dict]:
         stocks[ident] = s
     daily = R.Market(data["days"], data["nifty50"], data["nifty500"], stocks)
     candles, peaks = {}, {}
-    for key in ("quarter", "hour"):
+    for key in files.KEYS:
         if f"{key}_symbols" not in data:
             continue
         symbols = data[f"{key}_symbols"].tolist()

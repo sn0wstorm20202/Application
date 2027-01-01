@@ -112,8 +112,9 @@ def market(stocks: dict[str, list[tuple]], days: list[date], nifty=None) -> R.Ma
 
 
 def make_store(folder: Path, m: R.Market, quarter: dict | None = None,
-               hour: dict | None = None) -> None:
-    """The store of `m`, as the job keeps it."""
+               hour: dict | None = None, five: dict | None = None) -> None:
+    """The store of `m`, as the job keeps it. Without `five` it is the layout of the version
+    before 5 MIN: the state has no "five" key at all."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     R.save(m, folder / "prices-00001.npz")
@@ -125,7 +126,26 @@ def make_store(folder: Path, m: R.Market, quarter: dict | None = None,
         if candles:
             state[name] = f"{name}-00001"
             R.save_candles(candles, folder / state[name])
+    if five:
+        state.update(five="five-00001", five_run=None, five_ready=False)
+        R.save_candles(five, folder / state["five"])
     history.save(files.store(folder), state)
+
+
+def make_pack(pack: Path, source: Path) -> Path:
+    """A small pack from the store in `source`: its prices and its candle stores. A store that
+    `source` does not have, as the 5-minute one of the layout before, is left out."""
+    R.save(R.load(source / "prices-00001.npz"), _made(pack / store.PRICES_FOLDER) / "all.npz")
+    for name, folder in store.CANDLE_FOLDERS.items():
+        if (source / f"{name}-00001").is_dir():
+            R.save_candles(R.load_candles(source / f"{name}-00001"), pack / folder)
+    _made(pack / store.NSE_FOLDER)
+    return pack
+
+
+def _made(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 def price_zip(day: date, prices: dict[str, tuple], previous: dict[str, float]) -> bytes:
@@ -282,7 +302,7 @@ def stocks(candles: list[tuple]) -> dict[str, list[tuple]]:
 
 def bars(days: list[date], candles: list[tuple], minutes: int) -> tuple:
     """A candle store entry: the candles fill the last slots of `days`, from a 09:15 on."""
-    per = 25 if minutes == 15 else 7
+    per = {5: 75, 15: 25}.get(minutes, 7)
     needed = -(-len(candles) // per)
     starts = []
     for day in days[-needed:]:
@@ -326,22 +346,42 @@ def split_day(candle: tuple) -> list[tuple]:
     return [(o, h, low, o), *[(o, o, o, o)] * 23, (o, max(o, c), min(o, c), c)]
 
 
-def rows(day: date, candles: list[tuple], first: int = 0) -> list[list[int]]:
-    """As new/<day>.json holds them: the candles fill the slots from `first` on."""
-    slots = files.slots(number(day))[first:]
+def fives(candles: list[tuple]) -> list[tuple]:
+    """Each candle of 15 minutes as three of 5 minutes: itself, then twice its close."""
+    return [x for o, h, low, c in candles for x in ((o, h, low, c), (c, c, c, c), (c, c, c, c))]
+
+
+def _rows(slots: list[int], candles: list[tuple]) -> list[list[int]]:
     return [[slot, *(round(x * 100) for x in candle)] for slot, candle in zip(slots, candles)]
+
+
+def five_rows(day: date, candles: list[tuple], first: int = 0) -> list[list[int]]:
+    """Candles of 5 minutes in the slots from `first` on."""
+    return _rows(files.slots(number(day))[first:], candles)
+
+
+def quarter_rows(day: date, candles: list[tuple], first: int = 0) -> list[list[int]]:
+    """Candles of 15 minutes, as a history of 15 MIN holds them."""
+    return _rows(files.slots(number(day), 15)[first:], candles)
+
+
+def rows(day: date, candles: list[tuple], first: int = 0) -> list[list[int]]:
+    """Candles of 15 minutes as new/<day>.json holds them now: three of 5 minutes each, from the
+    quarter `first` on."""
+    return five_rows(day, fives(candles), 3 * first)
 
 
 def day_file(folder: Path, day: date, candles: dict, untraded: dict | None = None,
              complete: bool = False, upto: int | None = None, failed: dict | None = None,
-             name: str = "") -> Path:
-    """new/<day>.json. `candles`: symbol -> rows()."""
+             name: str = "", minutes: int | None = 5) -> Path:
+    """new/<day>.json. `candles`: symbol -> rows(). With minutes=None the layout of before."""
     path = files.new_day(folder, number(day))
     if name:
         path = path.with_name(name)
     latest = max((r[0] for found in candles.values() for r in found), default=0)
     files.write(path, files.dump({
-        "day": number(day), "asked": f"{day:%Y-%m-%d}T15:31:00+05:30",
+        "day": number(day), **({} if minutes is None else {"minutes": minutes}),
+        "asked": f"{day:%Y-%m-%d}T15:31:00+05:30",
         "upto": upto or latest, "complete": complete, "candles": candles,
         "untraded": untraded or {}, "failed": failed or {}}))
     return path
@@ -379,29 +419,37 @@ class Short(World):
 
     def file(self, i: int, count: int = 25, complete: bool = False, gaps: dict | None = None,
              **more) -> Path:
-        """new/<day>.json with the first `count` candles of day `i`."""
+        """new/<day>.json with the first `count` quarters of day `i`. `gaps`: symbol -> quarters
+        without candles."""
         day = self.days[i]
         found = {}
         for name in self.stocks:
             missing = set((gaps or {}).get(name, ()))
             found[name] = [r for n, r in enumerate(rows(day, self.quarters(name, i)[:count]))
-                           if n not in missing]
+                           if n // 3 not in missing]
         return day_file(self.folder, day, found, complete=complete, **more)
 
     def update(self, i: int, slot: int, hhmm: str = "", holidays=frozenset(), **more) -> int:
-        """The chart update after the candle in `slot` of day `i`."""
-        upto = files.slots(number(self.days[i]))[slot]
+        """The chart update after the quarter `slot` of day `i`."""
         now = self.clock(i, hhmm or "09:30")
         if not hhmm:
-            start = datetime.strptime(str(upto), "%Y%m%d%H%M").replace(tzinfo=IST)
+            start = datetime.strptime(str(files.slots(number(self.days[i]), 15)[slot]),
+                                      "%Y%m%d%H%M").replace(tzinfo=IST)
             now = start + timedelta(minutes=15, seconds=25)
+        upto = files.slots(number(self.days[i]))[3 * slot + 2]
         return jobs.update(self.folder, lambda: now, upto, set(holidays), **more)
+
+    def update_at(self, i: int, upto: int, holidays=frozenset()) -> int:
+        """The chart update after the 5-minute candle that starts at `upto`."""
+        start = datetime.strptime(str(upto), "%Y%m%d%H%M").replace(tzinfo=IST)
+        now = start + timedelta(minutes=5, seconds=25)
+        return jobs.update(self.folder, lambda: now, upto, set(holidays))
 
 
 class FakeCandles:
-    """INDmoney for the cup feed: instruments, candles of 15 minutes and 1 hour, quotes.
+    """INDmoney for the cup feed: instruments, candles of 5 and 15 minutes and 1 hour, quotes.
 
-    `charts`: (symbol, "15minute"|"60minute") -> rows() of all days.
+    `charts`: (symbol, "5minute"|"15minute"|"60minute") -> rows of all days.
     """
 
     def __init__(self, symbols: list[str], charts: dict | None = None) -> None:

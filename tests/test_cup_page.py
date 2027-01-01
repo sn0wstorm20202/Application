@@ -90,7 +90,7 @@ def test_the_band_the_switches_and_the_hidden_ipo_panels(page):
     assert cup["body"] == ["cup"] and cup["chosen"] == [[], ["LIVE"]]
     assert cup["title"] == "LIVE" and cup["docTitle"] == "IPO scanner"
     assert cup["versions"] == ["RAW PLAN, NO STOP", "FINAL RULES"]
-    assert [c.split(" (")[0] for c in cup["charts"]] == ["15 MIN", "1 HOUR", "DAILY"]
+    assert [c.split(" (")[0] for c in cup["charts"]] == ["5 MIN", "15 MIN", "1 HOUR", "DAILY"]
     count = page[1]["/api/cup/state"]["charts"]["FINAL-DAILY"]["count"]
     assert cup["version"] == ["FINAL RULES"] and cup["chart"] == [f"DAILY ({count})"]
     assert cup["rules"] == (
@@ -343,3 +343,63 @@ def test_in_a_browser(tmp_path, page, number, width):
     assert seen["cup"] and seen["news"], seen
     assert not seen["ipos"] and not seen["paper"] and not seen["test"], seen
     assert seen["entry"] > 100 and 0 <= seen["symbol"] < seen["width"] / 2, seen
+
+
+# ---------------------------------------------------------------- 5 MIN
+
+NOTE = "5 MIN is being set up: its candles are read from the pack."
+
+
+def noted(page) -> dict:
+    """The answers with a note on 5 MIN, as the app sends it while there is no 5 MIN book."""
+    served = copy.deepcopy(page[1])
+    charts = served["/api/cup/state"]["charts"]
+    for book, entry in charts.items():
+        entry["note"] = NOTE if book.endswith("FIVE") else ""
+    return served
+
+
+@needs_node
+def test_5_min_is_remembered_and_the_note_shows_only_there(page):
+    seen = run(page, [choose(LIVE), ["look", "daily"], switch(chart="FIVE"), ["look", "five"],
+                      switch(chart="QUARTER"), ["look", "quarter"]], noted(page))
+    assert seen["five"]["kept"] == {"scanner.hold": "|FINAL|FIVE"}
+    assert seen["five"]["chart"][0].startswith("5 MIN")
+    assert "Stop 2%" in seen["five"]["rules"] and "100-candle average" in seen["five"]["rules"]
+    assert seen["five"]["message"].startswith(NOTE)
+    assert NOTE not in seen["daily"]["message"] and NOTE not in seen["quarter"]["message"]
+    again = run(page, [choose(LIVE), ["look", "a"]], noted(page), stored="x|RAW|FIVE")["a"]
+    assert again["chart"][0].startswith("5 MIN") and again["message"].startswith(NOTE)
+    old = run(page, [choose(LIVE), ["look", "a"]], stored="x|FINAL|QUARTER")["a"]
+    assert old["chart"][0].startswith("15 MIN") and "Stop 3%" in old["rules"]
+
+
+NARROW = """
+setTimeout(function () {
+  document.querySelectorAll("#strategies .choice")[1].querySelectorAll("button")[0].click();
+  setTimeout(function () {
+    var buttons = document.querySelectorAll("#cup-charts button");
+    buttons[0].click();
+    setTimeout(function () {
+      var shown = Array.prototype.map.call(document.querySelectorAll("#cup-charts button"),
+        function (b) {
+          var box = b.getBoundingClientRect();
+          return [b.textContent.split(" (")[0], box.left, box.right, box.height];
+        });
+      document.body.setAttribute("data-seen", JSON.stringify({
+        width: document.documentElement.clientWidth, buttons: shown,
+        message: document.getElementById("cup-message").textContent}));
+    }, 200);
+  }, 300);
+}, 300);
+"""
+
+
+@needs_browser
+def test_the_four_charts_in_a_browser_of_800_px(tmp_path, page, monkeypatch):
+    monkeypatch.setitem(globals(), "LOOK", NARROW)
+    seen = browse(tmp_path, (page[0], noted(page), page[2]), LIVE, 800)
+    assert [b[0] for b in seen["buttons"]] == ["5 MIN", "15 MIN", "1 HOUR", "DAILY"]
+    for name, left, right, height in seen["buttons"]:
+        assert 0 <= left < right <= seen["width"] and height > 10, (name, seen)
+    assert seen["message"].startswith(NOTE)
